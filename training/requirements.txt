@@ -1,0 +1,13 @@
+# Training dependencies for local GPU (CUDA) or Cloud GPU (Colab / Kaggle).
+# Install separately from backend/requirements.txt in a dedicated training venv.
+torch>=2.5.0
+transformers>=4.51.0,<5.0.0
+trl>=0.15.0,<0.18.0
+peft>=0.14.0,<0.16.0
+datasets>=3.2.0,<4.0.0
+accelerate>=1.3.0,<2.0.0
+bitsandbytes>=0.45.0
+pyyaml>=6.0.2
+httpx>=0.27.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0

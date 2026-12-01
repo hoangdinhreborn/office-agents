@@ -64,3 +64,4 @@ Trên Windows PowerShell, kích hoạt Python bằng `.venv\Scripts\Activate.ps1
 - [Đăng nhập Google](docs/google-oauth.md)
 - [Hướng dẫn sử dụng](docs/USER_GUIDE.md)
 - [Hướng dẫn phát triển](docs/DEVELOPER_GUIDE.md)
+- [Bàn giao huấn luyện GRPO/DPO trên Colab](training/README.md)

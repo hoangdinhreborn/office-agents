@@ -1,0 +1,45 @@
+# DPO profile tuned for local 6GB VRAM GPUs (RTX 4050)
+profile: "local-6gb"
+method: "dpo"
+
+model:
+  base_model_name: "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
+  torch_dtype: "float16"
+  use_4bit: true
+  bnb_4bit_quant_type: "nf4"
+  bnb_4bit_use_double_quant: true
+  gradient_checkpointing: true
+
+lora:
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+dpo:
+  beta: 0.1
+  max_length: 1024
+  max_prompt_length: 512
+  learning_rate: 5.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  lr_scheduler_type: "cosine"
+  optim: "paged_adamw_8bit"
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 4
+  num_train_epochs: 2
+  logging_steps: 1
+  save_strategy: "epoch"
+  seed: 42
+  output_dir: "./training/outputs/dpo_local_1_5b"
+
+datasets:
+  dpo_file: "./training/datasets/dpo_train.jsonl"
+  eval_file: "./training/datasets/eval_heldout.jsonl"
