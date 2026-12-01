@@ -1,19 +1,81 @@
 from datetime import datetime
 import json
 import uuid
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from app.database.database import Base
+
+
+class LLMProviderRecord(Base):
+    __tablename__ = "llm_providers"
+
+    id = Column(String(128), primary_key=True)
+    config_json = Column(Text, nullable=False)
+
+
+class LLMProviderSecretRecord(Base):
+    __tablename__ = "llm_provider_secrets"
+
+    provider_id = Column(String(128), ForeignKey("llm_providers.id", ondelete="CASCADE"), primary_key=True)
+    encrypted_key = Column(Text, nullable=False)
+
+
+class LLMRuntimeRecord(Base):
+    __tablename__ = "llm_runtime"
+
+    id = Column(Integer, primary_key=True, default=1)
+    selected_model_id = Column(String(128), nullable=True)
+    fallback_model_id = Column(String(128), nullable=True)
+
+
+class ProjectRecord(Base):
+    __tablename__ = "projects"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    title = Column(String(80), nullable=False)
+    icon = Column(String(32), nullable=False, default="briefcase")
+    mail_label_id = Column(String(255), unique=True, nullable=True)
+    mail_label_name = Column(String(255), unique=True, nullable=True)
+    mail_label_key = Column(String(255), unique=True, nullable=True)
+    mail_sync_interval_minutes = Column(Integer, nullable=False, default=60)
+    default_reminder_minutes = Column(Integer, nullable=False, default=30)
+    collect_rl_feedback = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True)
+
+
+class ProjectMemberRecord(Base):
+    __tablename__ = "project_members"
+    __table_args__ = (UniqueConstraint("project_id", "email"),)
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    email = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False)
 
 
 class DocumentRecord(Base):
     __tablename__ = "documents"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
+    file_path = Column(String(500), nullable=True)
+    file_size = Column(Integer, nullable=True)
     filename = Column(String(255), nullable=False)
     total_pages = Column(Integer, default=1)
     executive_summary = Column(Text, nullable=True)
     full_markdown = Column(Text, nullable=True)
+    source_text = Column(Text, nullable=True)
+    pages_json = Column(Text, nullable=False, default="[]")
+    chunks_json = Column(Text, nullable=False, default="[]")
+    is_ocr = Column(Boolean, nullable=False, default=False)
+    is_map_reduce = Column(Boolean, nullable=False, default=False)
+    processing_warning = Column(Text, nullable=True)
     deadlines_json = Column(Text, default="[]")
+    solution_options_json = Column(Text, nullable=False, default="[]")
+    constraint_history_json = Column(Text, nullable=False, default="[]")
+    solution_revision = Column(Integer, nullable=False, default=0)
+    selected_solution_id = Column(String(36), nullable=True)
+    replied_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     def set_deadlines(self, items: list):
@@ -26,10 +88,24 @@ class DocumentRecord(Base):
             return []
 
 
+class CalendarDraftRecord(Base):
+    __tablename__ = "calendar_drafts"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    resource_id = Column(String(128), nullable=True, index=True)
+    session_id = Column(String(36), ForeignKey("chat_sessions.id"), nullable=True, index=True)
+    draft_json = Column(Text, nullable=False)
+    revision = Column(Integer, nullable=False, default=1)
+    approved_event_id = Column(String(36), ForeignKey("calendar_events.id"), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class CalendarRecord(Base):
     __tablename__ = "calendar_events"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
     title = Column(String(255), nullable=False)
     start_time = Column(DateTime, nullable=False)
     end_time = Column(DateTime, nullable=False)
@@ -40,6 +116,17 @@ class CalendarRecord(Base):
     source_reference = Column(String(255), nullable=True)
     ics_path = Column(String(500), nullable=True)
     synced_desktop = Column(Boolean, default=False)
+    draft_id = Column(String(36), ForeignKey("calendar_drafts.id"), nullable=True, index=True)
+    resource_id = Column(String(128), nullable=True)
+    all_day = Column(Boolean, nullable=False, default=False)
+    recurrence_json = Column(Text, nullable=False, default="[]")
+    deadline_date = Column(String(10), nullable=True)
+    stable_hash = Column(String(64), nullable=True)
+    google_event_id = Column(String(128), nullable=True)
+    google_link = Column(Text, nullable=True)
+    definition_json = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, default="legacy")
+    __table_args__ = (Index("uq_calendar_stable_hash", "stable_hash", unique=True),)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -47,6 +134,7 @@ class SolutionRecord(Base):
     __tablename__ = "solutions"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
     problem = Column(Text, nullable=False)
     root_cause = Column(Text, nullable=True)
     full_markdown = Column(Text, nullable=True)
@@ -55,8 +143,11 @@ class SolutionRecord(Base):
 
 class EmailProcessedRecord(Base):
     __tablename__ = "emails_processed"
+    __table_args__ = (Index("uq_email_project_source_message", "project_id", "source", "provider_message_id", unique=True),)
 
-    id = Column(String(128), primary_key=True)  # Provider message id (e.g. gmail-xxx, graph-xxx, desktop-xxx)
+    id = Column(String(128), primary_key=True)  # Internal identity; legacy rows retain their original IDs.
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
+    provider_message_id = Column(String(128), nullable=True)
     source = Column(String(50), nullable=False)  # "gmail", "graph", "desktop", "imap", "eml"
     subject = Column(String(500), default="(Không có tiêu đề)")
     sender_email = Column(String(255), default="")
@@ -65,7 +156,7 @@ class EmailProcessedRecord(Base):
     received_time = Column(String(100), default="")
     folder = Column(String(100), default="INBOX")
     urgency = Column(String(20), default="Trung bình")  # "Thấp", "Trung bình", "Cao", "Khẩn cấp"
-    category = Column(String(50), default="Khác")  # "Nộp bài", "Học vụ", "Thắc mắc", "Công việc", "Khẩn cấp", "Khác"
+    sender_role = Column(String(20), nullable=True)
     body = Column(Text, nullable=True)
     body_snippet = Column(Text, nullable=True)
     summary = Column(Text, nullable=True)  # Toàn bộ nội dung phân tích Markdown
@@ -78,11 +169,37 @@ class EmailProcessedRecord(Base):
     pdf_attachments_count = Column(Integer, default=0)
     pdf_filename = Column(String(255), nullable=True)
     pdf_summary = Column(Text, nullable=True)
+    pdf_metadata_json = Column(Text, nullable=True)
+    solution_options_json = Column(Text, nullable=False, default="[]")
+    constraint_history_json = Column(Text, nullable=False, default="[]")
+    solution_revision = Column(Integer, nullable=False, default=0)
+    selected_solution_id = Column(String(36), nullable=True)
+    replied_at = Column(DateTime, nullable=True)
+    schedule_draft_json = Column(Text, nullable=True)
     calendar_events_count = Column(Integer, default=0)
     solution_generated = Column(Boolean, default=False)
     status = Column(String(50), default="processed")  # "processed", "skipped", "error"
     error_message = Column(Text, nullable=True)
+    processing_stage = Column(String(255), nullable=True)
     processed_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SentMailRecord(Base):
+    __tablename__ = "sent_mails"
+
+    id = Column(String(36), primary_key=True)
+    project_id = Column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    resource_id = Column(String(128), nullable=False, index=True)
+    solution_id = Column(String(36), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    payload_json = Column(Text, nullable=False)
+    rfc_message_id = Column(String(255), nullable=False, unique=True)
+    google_message_id = Column(String(128), nullable=True)
+    google_thread_id = Column(String(128), nullable=True)
+    status = Column(String(20), nullable=False, default="sending")
+    error_message = Column(Text, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class EmailFolderRuleRecord(Base):
@@ -120,6 +237,7 @@ class RLFeedbackRecord(Base):
     __tablename__ = "rl_feedbacks"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
     agent_type = Column(String(50), nullable=False)  # "summary", "solution", "calendar", "router"
     prompt = Column(Text, nullable=False)  # User input / problem prompt
     response = Column(Text, nullable=False)  # Model raw response (candidate / rejected)
@@ -134,6 +252,7 @@ class TaskRecord(Base):
     __tablename__ = "tasks"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
     title = Column(String(500), nullable=False)
     due_date = Column(DateTime, nullable=True)
     priority = Column(String(20), default="medium")  # "low", "medium", "high"
@@ -147,6 +266,7 @@ class ChatSessionRecord(Base):
     __tablename__ = "chat_sessions"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), index=True)
     title = Column(String(255), default="Cuộc trò chuyện mới")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -156,7 +276,7 @@ class ChatMessageRecord(Base):
     __tablename__ = "chat_messages"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    session_id = Column(String(36), index=True, nullable=False)
+    session_id = Column(String(36), ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True, nullable=False)
     role = Column(String(20), nullable=False)  # "user", "ai"
     content = Column(Text, nullable=False)
     thinking_process = Column(Text, default="")
