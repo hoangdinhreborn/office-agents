@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from app.agents.email_agent import email_agent, EmailAnalysisResult
 from app.config import resolve_path, settings
 from app.database.database import get_db
-from app.database.models import EmailProcessedRecord, ProjectRecord, SentMailRecord
+from app.database.models import CalendarDraftRecord, CalendarRecord, EmailProcessedRecord, ProjectRecord, SentMailRecord
 from app.integrations.gmail import gmail_service
 from app.schemas.email import EmailMessage
 from app.schemas.email_reply import ReplyDraft, ReplyDraftRequest, ReplySendRequest
@@ -311,6 +311,44 @@ def update_email_urgency(req: EmailUrgencyUpdate, email_id: str, project_id: str
     record.urgency = req.urgency
     db.commit()
     return email_payload(record)
+
+
+@router.delete("/processed/{email_id}")
+def delete_processed_email(email_id: str, project_id: str = Depends(project_scope), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    record = owned_query(db, EmailProcessedRecord, project_id).filter(EmailProcessedRecord.id == email_id).first()
+    if not record:
+        raise HTTPException(404, "Không tìm thấy email trong dự án.")
+    if record.status in ("queued", "processing"):
+        raise HTTPException(409, "Email đang phân tích; hãy xóa sau khi hoàn tất.")
+    attachment_paths = [pdf["file_path"] for pdf in stored_email_pdfs(record) if pdf.get("file_path")]
+    draft_ids = [
+        row[0]
+        for row in owned_query(db, CalendarDraftRecord, project_id)
+        .filter(CalendarDraftRecord.resource_id == email_id)
+        .with_entities(CalendarDraftRecord.id)
+        .all()
+    ]
+    if draft_ids:
+        owned_query(db, CalendarRecord, project_id).filter(CalendarRecord.draft_id.in_(draft_ids)).update(
+            {"draft_id": None}, synchronize_session=False
+        )
+        owned_query(db, CalendarDraftRecord, project_id).filter(CalendarDraftRecord.id.in_(draft_ids)).update(
+            {"approved_event_id": None}, synchronize_session=False
+        )
+        owned_query(db, CalendarDraftRecord, project_id).filter(CalendarDraftRecord.id.in_(draft_ids)).delete(
+            synchronize_session=False
+        )
+    owned_query(db, CalendarRecord, project_id).filter(CalendarRecord.resource_id == email_id).update(
+        {"resource_id": None}, synchronize_session=False
+    )
+    db.delete(record)
+    db.commit()
+    attachments_root = resolve_path("data/email_attachments").resolve()
+    for raw_path in attachment_paths:
+        path = Path(raw_path).resolve()
+        if path.is_relative_to(attachments_root):
+            path.unlink(missing_ok=True)
+    return {"deleted": True, "id": email_id}
 
 
 @router.get("/processed/{email_id}/pdf/{attachment_index}")

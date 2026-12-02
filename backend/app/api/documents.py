@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.services.document_processing import chunks_for_source, process_pdf_context, summarize_redacted
 from app.services.secret_box import ProjectRedactor, scan_text_for_secrets
 from app.database.database import get_db
-from app.database.models import DocumentRecord
+from app.database.models import CalendarDraftRecord, CalendarRecord, DocumentRecord
 
 router = APIRouter(prefix="/api/documents", tags=["Documents & PDF"])
 
@@ -209,3 +209,38 @@ def get_document_file(document_id: str, project_id: str = Depends(project_scope)
     if not path.is_relative_to(resolve_path("data/documents").resolve()) or not path.is_file():
         raise HTTPException(404, "Không tìm thấy file PDF.")
     return FileResponse(path, filename=doc.filename, media_type="application/pdf", content_disposition_type="inline")
+
+
+@router.delete("/{document_id}")
+def delete_document(document_id: str, project_id: str = Depends(project_scope), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    doc = owned_query(db, DocumentRecord, project_id).filter_by(id=document_id).first()
+    if not doc:
+        raise HTTPException(404, "Không tìm thấy tài liệu trong dự án.")
+    file_path = doc.file_path
+    draft_ids = [
+        row[0]
+        for row in owned_query(db, CalendarDraftRecord, project_id)
+        .filter(CalendarDraftRecord.resource_id == document_id)
+        .with_entities(CalendarDraftRecord.id)
+        .all()
+    ]
+    if draft_ids:
+        owned_query(db, CalendarRecord, project_id).filter(CalendarRecord.draft_id.in_(draft_ids)).update(
+            {"draft_id": None}, synchronize_session=False
+        )
+        owned_query(db, CalendarDraftRecord, project_id).filter(CalendarDraftRecord.id.in_(draft_ids)).update(
+            {"approved_event_id": None}, synchronize_session=False
+        )
+        owned_query(db, CalendarDraftRecord, project_id).filter(CalendarDraftRecord.id.in_(draft_ids)).delete(
+            synchronize_session=False
+        )
+    owned_query(db, CalendarRecord, project_id).filter(CalendarRecord.resource_id == document_id).update(
+        {"resource_id": None}, synchronize_session=False
+    )
+    db.delete(doc)
+    db.commit()
+    if file_path:
+        path = Path(file_path).resolve()
+        if path.is_relative_to(resolve_path("data/documents").resolve()):
+            path.unlink(missing_ok=True)
+    return {"deleted": True, "id": document_id}
