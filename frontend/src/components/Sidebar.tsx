@@ -1,4 +1,5 @@
 import {
+  IconChevronRight,
   IconDeviceDesktop,
   IconFolders,
   IconFoldersFilled,
@@ -12,7 +13,7 @@ import {
   IconSun,
   IconTrash,
 } from '@tabler/icons-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Popover,
   PopoverContent,
@@ -34,6 +35,16 @@ const THEME_OPTIONS: Array<{
   { value: 'dark', label: 'Tối', Icon: IconMoon },
   { value: 'system', label: 'Hệ thống', Icon: IconDeviceDesktop },
 ];
+
+const GROUP_HISTORY_STORAGE_KEY = 'deskhive.sidebar.groupHistoryByProject';
+
+function readInitialGroupHistory(): boolean {
+  try {
+    return window.localStorage.getItem(GROUP_HISTORY_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 export function Sidebar() {
   const currentUser = useWorkspaceStore((s) => s.currentUser);
@@ -59,10 +70,20 @@ export function Sidebar() {
   const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
   const [userPopoverOpen, setUserPopoverOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [groupByProject, setGroupByProject] = useState<boolean>(readInitialGroupHistory);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setUserPopoverOpen(false);
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GROUP_HISTORY_STORAGE_KEY, String(groupByProject));
+    } catch {
+      // ignore storage errors
+    }
+  }, [groupByProject]);
 
   const accountButton = useRef<HTMLButtonElement>(null);
   const historyLoading = projects.some(({ id }) => projectLoads[id]?.sessions === 'loading');
@@ -70,6 +91,86 @@ export function Sidebar() {
 
   const getProjectTitle = (projectId: string) =>
     projects.find((p) => p.id === projectId)?.title ?? 'Dự án';
+
+  const groupedSessions = useMemo(() => {
+    const groups = new Map<string, ChatSession[]>();
+    for (const session of chatSessions) {
+      const existing = groups.get(session.projectId);
+      if (existing) {
+        existing.push(session);
+      } else {
+        groups.set(session.projectId, [session]);
+      }
+    }
+    return Array.from(groups.entries()).map(([projectId, sessions]) => ({
+      projectId,
+      sessions,
+    }));
+  }, [chatSessions]);
+
+  const toggleProjectGroup = (projectId: string) => {
+    setCollapsedProjects((prev) => ({
+      ...prev,
+      [projectId]: !prev[projectId],
+    }));
+  };
+
+  const renderSessionItem = (session: ChatSession, showProjectName: boolean) => {
+    const title = detokenizeText(session.title, projectSecrets[session.projectId] ?? EMPTY_SECRETS);
+    const isActive = activeView === 'project-detail' && activeSessionId === session.id;
+    return (
+      <div key={session.id} className="relative group">
+        <button
+          type="button"
+          title={`${title} — ${getProjectTitle(session.projectId)}`}
+          onClick={() => openChatSession(session.id)}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-left transition-colors cursor-pointer ${
+            sidebarOpen ? 'justify-start pr-10' : 'justify-center px-0'
+          } ${
+            isActive
+              ? 'bg-[var(--surface-control)] text-[var(--text)]'
+              : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
+          }`}
+        >
+          {isActive ? (
+            <IconMessageFilled size={17} className="shrink-0 text-[var(--accent-ink)]" />
+          ) : (
+            <IconMessage size={17} stroke={1.75} className="shrink-0" />
+          )}
+          {sidebarOpen && (
+            <div className="min-w-0 flex-1 flex flex-col">
+              <span
+                className={`text-[13px] leading-[20px] truncate ${
+                  isActive
+                    ? 'font-semibold text-[var(--text)]'
+                    : 'font-normal text-[var(--text-body)]'
+                }`}
+              >
+                {title}
+              </span>
+              <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
+                {showProjectName
+                  ? `${getProjectTitle(session.projectId)} · ${formatShortDate(session.updatedAt)}`
+                  : formatShortDate(session.updatedAt)}
+              </span>
+            </div>
+          )}
+        </button>
+        {sidebarOpen && (
+          <button
+            type="button"
+            disabled={isAgentResponding}
+            title={isAgentResponding ? 'Chờ câu trả lời hoàn tất' : `Xóa phiên ${title}`}
+            aria-label={`Xóa phiên ${title}`}
+            onClick={() => setDeleteTarget(session)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 size-8 shrink-0 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] hover:bg-[var(--destroy-bg)] disabled:opacity-30 cursor-pointer"
+          >
+            <IconTrash size={15} className="shrink-0" />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -174,13 +275,36 @@ export function Sidebar() {
           {/* group.chat-session (scroll: enable, title: history) */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {sidebarOpen && (
-              <div className="px-3 pb-2 shrink-0 flex items-center justify-between">
+              <div className="px-3 pb-2 shrink-0 flex items-center justify-between gap-2">
                 <span className="text-[12px] leading-[16px] font-bold tracking-[0.06em] text-[var(--text-muted)]">
                   Lịch sử
                 </span>
-                <span className="text-[12px] leading-[16px] text-[var(--text-muted)] tabular-nums">
-                  {chatSessions.length}
-                </span>
+                <label className="ml-auto inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <span className="text-[12px] leading-[16px] font-medium text-[var(--text-muted)]">
+                    Nhóm
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={groupByProject}
+                    aria-label="Nhóm lịch sử theo dự án"
+                    title="Nhóm lịch sử theo dự án"
+                    onClick={() => setGroupByProject((prev) => !prev)}
+                    className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      groupByProject
+                        ? 'bg-[var(--accent)]'
+                        : 'bg-[var(--surface-control-hover)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block size-[14px] rounded-full transition-transform ${
+                        groupByProject
+                          ? 'translate-x-[16px] bg-[var(--primary-500)]'
+                          : 'translate-x-[2px] bg-[var(--surface)] dark:bg-[var(--text-muted)]'
+                      }`}
+                    />
+                  </button>
+                </label>
               </div>
             )}
 
@@ -198,57 +322,52 @@ export function Sidebar() {
                     Chưa có cuộc hội thoại nào. Mở một dự án để bắt đầu.
                   </p>
                 ) : null
-              ) : (
-                chatSessions.map((session) => {
-                  const title = detokenizeText(session.title, projectSecrets[session.projectId] ?? EMPTY_SECRETS);
-                  const isActive =
-                    activeView === 'project-detail' && activeSessionId === session.id;
-                  return (
-                    <div key={session.id} className="relative group">
-                    <button
-                      type="button"
-                      title={`${title} — ${getProjectTitle(session.projectId)}`}
-                      onClick={() => openChatSession(session.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-left transition-colors cursor-pointer ${
-                        sidebarOpen ? 'justify-start pr-10' : 'justify-center px-0'
-                      } ${
-                        isActive
-                          ? 'bg-[var(--surface-control)] text-[var(--text)]'
-                          : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
-                      }`}
-                    >
-                      {isActive ? (
-                        <IconMessageFilled size={17} className="shrink-0 text-[var(--accent-ink)]" />
-                      ) : (
-                        <IconMessage size={17} stroke={1.75} className="shrink-0" />
-                      )}
-                      {sidebarOpen && (
-                        <div className="min-w-0 flex-1 flex flex-col">
-                          <span
-                            className={`text-[13px] leading-[20px] truncate ${
-                              isActive
-                                ? 'font-semibold text-[var(--text)]'
-                                : 'font-normal text-[var(--text-body)]'
+              ) : sidebarOpen && groupByProject ? (
+                <div className="flex flex-col gap-1.5">
+                  {groupedSessions.map(({ projectId, sessions }) => {
+                    const isExpanded = !collapsedProjects[projectId];
+                    const projectTitle = getProjectTitle(projectId);
+                    const hasActiveSession =
+                      activeView === 'project-detail' &&
+                      sessions.some((s) => s.id === activeSessionId);
+                    return (
+                      <div key={projectId} className="flex flex-col gap-0.5">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          title={projectTitle}
+                          onClick={() => toggleProjectGroup(projectId)}
+                          className={`w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-left transition-colors cursor-pointer ${
+                            hasActiveSession && !isExpanded
+                              ? 'bg-[var(--surface-control)] text-[var(--text)]'
+                              : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          <IconChevronRight
+                            size={15}
+                            stroke={2}
+                            className={`shrink-0 transition-transform duration-150 ${
+                              isExpanded ? 'rotate-90' : 'rotate-0'
                             }`}
-                          >
-                            {title}
+                          />
+                          <span className="min-w-0 flex-1 text-[12px] leading-[18px] font-semibold truncate text-[var(--text)]">
+                            {projectTitle}
                           </span>
-                          <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
-                            {getProjectTitle(session.projectId)} · {formatShortDate(session.updatedAt)}
+                          <span className="text-[11px] leading-[16px] text-[var(--text-muted)] tabular-nums shrink-0">
+                            {sessions.length}
                           </span>
-                        </div>
-                      )}
-                    </button>
-                    {sidebarOpen && <button type="button" disabled={isAgentResponding}
-                      title={isAgentResponding ? 'Chờ câu trả lời hoàn tất' : `Xóa phiên ${title}`}
-                      aria-label={`Xóa phiên ${title}`}
-                      onClick={() => setDeleteTarget(session)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 size-8 shrink-0 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] hover:bg-[var(--destroy-bg)] disabled:opacity-30 cursor-pointer">
-                      <IconTrash size={15} className="shrink-0" />
-                    </button>}
-                    </div>
-                  );
-                })
+                        </button>
+                        {isExpanded && (
+                          <div className="ml-3 pl-2 border-l border-[var(--divider)] flex flex-col gap-0.5">
+                            {sessions.map((session) => renderSessionItem(session, false))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                chatSessions.map((session) => renderSessionItem(session, true))
               )}
             </div>
           </div>
