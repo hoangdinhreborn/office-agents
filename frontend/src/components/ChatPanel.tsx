@@ -8,6 +8,8 @@ import {
   IconCopyCheckFilled,
   IconFileTypePdf,
   IconLoader2,
+  IconMail,
+  IconPaperclip,
   IconQuote,
   IconQuoteFilled,
   IconSettings2,
@@ -15,16 +17,21 @@ import {
   IconThumbDownFilled,
   IconThumbUp,
   IconThumbUpFilled,
+  IconTool,
   IconX,
 } from '@tabler/icons-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { resolvePdfCitationTarget } from '../data/mockPdfDocuments';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
+import { ApiError, apiRequest, projectPath } from '../lib/api-client';
+import { MAX_REPLY_ATTACHMENT_BYTES } from '../lib/email-reply-api';
+import { chatEmailDraftSchema } from '../lib/chat-stream';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { CalendarDraftItem, ModelItem, Project } from '../types/workspace';
+import type { CalendarDraftItem, ChatEmailDraft, ChatToolName, ModelItem, Project } from '../types/workspace';
 import { CalendarDraftDialog } from './CalendarDraftForm';
+import { EmailBodyEditor, plainEmailHtml, type EmailBody } from './EmailBodyEditor';
 import {
   CitationMarkdown,
   extractCitationEntries,
@@ -32,11 +39,189 @@ import {
 } from './CitationMarkdown';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
 
-const MAX_COMPOSER_HEIGHT = 184;
+type ComposerChoice =
+  | { kind: 'recipient'; id: string; label: string; detail: string }
+  | { kind: 'all'; id: 'all'; label: '@all'; detail: string }
+  | { kind: 'tool'; id: ChatToolName; label: string; detail: string };
+
+const ALL_RECIPIENTS: ComposerChoice = { kind: 'all', id: 'all', label: '@all', detail: 'Tất cả thành viên dự án' };
+
+function referenceLabel(choice: ComposerChoice) {
+  return choice.kind === 'tool' ? `/${choice.label}` : choice.label;
+}
+
+function renderUserMessage(text: string, references: string[] = []) {
+  if (!references.length) return text;
+  const distinct = [...new Set(references.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!distinct.length) return text;
+  const tokens = new Set(distinct);
+  const pattern = new RegExp(`(${distinct.map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g');
+  return text.split(pattern).map((part, index) => tokens.has(part)
+    ? <span key={index} className="rounded-[6px] bg-[var(--surface-control)] px-1.5 py-0.5 text-[var(--accent-ink)]">{part}</span>
+    : part);
+}
+
+const CHAT_TOOLS: ComposerChoice[] = [
+  { kind: 'tool', id: 'search_sources', label: 'Tìm nguồn', detail: '/search_sources' },
+  { kind: 'tool', id: 'read_source', label: 'Đọc nguồn', detail: '/read_source' },
+  { kind: 'tool', id: 'propose_calendar_drafts', label: 'Tạo nháp lịch', detail: '/propose_calendar_drafts' },
+  { kind: 'tool', id: 'update_calendar_draft_time', label: 'Đổi giờ nháp lịch', detail: '/update_calendar_draft_time' },
+  { kind: 'tool', id: 'compose_email_draft', label: 'Soạn nháp email', detail: '/compose_email_draft' },
+];
+
+function normalizeComposerSearch(text: string) {
+  return text.toLocaleLowerCase('vi').normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+}
+
+function getComposerTrigger(editor: HTMLDivElement) {
+  const selection = window.getSelection();
+  const node = selection?.anchorNode;
+  if (!selection?.isCollapsed || !(node instanceof Text) || !editor.contains(node)
+    || node.parentElement?.closest('[data-composer-reference]')) return null;
+  const value = node.data;
+  const start = selection.anchorOffset;
+  const match = /(?:^|\s)([@/])([^\s/]*)$/u.exec(value.slice(0, start));
+  if (!match) return null;
+  return {
+    node,
+    kind: match[1] === '@' ? 'recipient' as const : 'tool' as const,
+    query: match[2],
+    start: start - match[2].length - 1,
+    end: start + (value.slice(start).match(/^[^\s/]*/u)?.[0].length ?? 0),
+  };
+}
 
 interface ChatPanelProps {
   project: Project;
   onMeasureMinWidth?: (minWidth: number) => void;
+}
+
+function ChatEmailDraftCard({ draft, projectId }: { draft: ChatEmailDraft; projectId: string }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState(draft);
+  const [editorBody, setEditorBody] = useState<EmailBody>({ text: draft.body, html: draft.body_html });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(draft.error);
+  const [uploads, setUploads] = useState<File[]>([]);
+  const checkOnly = state.status === 'sending' || state.status === 'uncertain';
+  const sent = state.status === 'sent';
+  const fieldClass = 'w-full rounded-[8px] bg-[var(--surface-control)] p-2 text-[13px]';
+  const canEdit = !busy && !sent && !checkOnly;
+  const needsReselect = state.status === 'failed' && Boolean(state.files?.length) && !uploads.length;
+  const addUploads = (files: File[]) => {
+    const next = [...uploads];
+    for (const file of files) {
+      if (!next.some((item) => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) next.push(file);
+    }
+    if (next.length > 20 || next.reduce((total, file) => total + file.size, 0) > MAX_REPLY_ATTACHMENT_BYTES) {
+      setError('Tối đa 20 tệp, tổng dung lượng không quá 18 MiB.');
+      return;
+    }
+    setError(null);
+    setUploads(next);
+  };
+  const act = async () => {
+    if (busy || sent || needsReselect || !formRef.current) return;
+    if (!checkOnly && !formRef.current.reportValidity()) return;
+    const fields = new FormData(formRef.current);
+    const request = {
+      to: String(fields.get('to') || '').split(/[,;\s]+/).filter(Boolean),
+      subject: String(fields.get('subject') || ''),
+      body: editorBody.text,
+      body_html: editorBody.html || plainEmailHtml(editorBody.text),
+    };
+    if (!checkOnly && (!request.to.length || !request.subject.trim() || !request.body.trim())) {
+      setError('Nhập người nhận, tiêu đề và nội dung email.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const path = projectPath(`/api/chat/email-drafts/${draft.id}/${checkOnly ? 'check' : 'send'}`, projectId);
+      const payload = new FormData();
+      if (!checkOnly) {
+        payload.set('payload', JSON.stringify(request));
+        for (const file of uploads) payload.append('files', file);
+      }
+      const next = chatEmailDraftSchema.parse(await apiRequest(path, { method: 'POST', body: checkOnly ? undefined : payload }));
+      setState(next);
+      if (next.status === 'sent') {
+        setEditorBody({ text: next.body, html: next.body_html });
+        setUploads([]);
+      }
+      setError(next.error);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status < 500) {
+        setError(cause.message);
+      } else {
+        setState((current) => ({ ...current, status: 'uncertain' }));
+        setError('Chưa xác nhận được kết quả gửi. Hãy kiểm tra lại.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <details className="w-full rounded-[10px] border border-[var(--border)] p-3 text-[13px]">
+      <summary className="cursor-pointer font-semibold">{sent ? 'Đã gửi email' : 'Rà soát email'} · {state.subject}</summary>
+      <form ref={formRef} className="mt-3 flex flex-col gap-2" onSubmit={(event) => event.preventDefault()}>
+        <fieldset key={sent ? 'sent' : 'review'} disabled={busy || sent || checkOnly} className="flex min-w-0 flex-col gap-2">
+          {state.all_project_members ? (
+            <details className="rounded-[8px] border border-[var(--border)] p-2">
+              <summary className="cursor-pointer">Đến · <span className="font-semibold text-[var(--accent-ink)]">@all</span> · Xem người nhận</summary>
+              <input name="to" aria-label="Đến" className={`${fieldClass} mt-2`} defaultValue={state.to.join(', ')} />
+            </details>
+          ) : <label>Đến<input name="to" className={fieldClass} defaultValue={state.to.join(', ')} required /></label>}
+          <label>Tiêu đề<input name="subject" className={fieldClass} defaultValue={state.subject} maxLength={500} required /></label>
+          <div className="flex flex-col gap-1">
+            <span>Nội dung email</span>
+            <EmailBodyEditor value={editorBody} onChange={setEditorBody} disabled={busy || sent || checkOnly} />
+          </div>
+        </fieldset>
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <input ref={uploadRef} type="file" multiple hidden onChange={(event) => {
+              addUploads(Array.from(event.currentTarget.files || []));
+              event.currentTarget.value = '';
+            }} />
+            <button type="button" onClick={() => uploadRef.current?.click()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--surface-control)] px-2.5 py-1.5">
+              <IconPaperclip size={16} aria-hidden="true" /> Đính kèm tệp
+            </button>
+          </div>
+        )}
+        {(uploads.length > 0 || Boolean(state.files?.length)) && (
+          <ul aria-label="Tệp đính kèm" className="flex flex-wrap gap-1.5">
+            {(uploads.length ? uploads.map((file, index) => ({ id: String(index), name: file.name })) : state.files || []).map((file, index) => (
+              <li key={file.id} className="inline-flex min-w-0 items-center gap-1 rounded-[8px] bg-[var(--surface-control)] px-2 py-1">
+                <span className="truncate">{file.name}</span>
+                {canEdit && uploads.length > 0 && (
+                  <button type="button" aria-label={`Gỡ ${file.name}`} className="cursor-pointer p-1" onClick={() => setUploads((current) => current.filter((_, i) => i !== index))}>
+                    <IconX size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {needsReselect && (
+          <p className="text-[var(--warning-fg)]">
+            Chọn lại tệp để gửi. <button type="button" className="underline" onClick={() => setState((current) => ({ ...current, files: [] }))}>Bỏ các tệp cũ</button>
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-3">
+          {error && <span role="alert" className="text-[var(--warning-fg)]">{error}</span>}
+          {sent ? <span role="status">Đã gửi qua Gmail</span> : (
+            <button type="button" disabled={busy || needsReselect} onClick={() => void act()}
+              className="cursor-pointer rounded-[8px] bg-[#FCA311] px-3 py-2 font-semibold text-[#14213D] disabled:opacity-50">
+              {busy ? (checkOnly ? 'Đang kiểm tra…' : 'Đang gửi…') : checkOnly ? 'Kiểm tra kết quả' : 'Gửi email'}
+            </button>
+          )}
+        </div>
+      </form>
+    </details>
+  );
 }
 
 export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
@@ -54,10 +239,11 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   const openMailOverviewReportPdf = useWorkspaceStore((s) => s.openMailOverviewReportPdf);
   const pdfViewer = useWorkspaceStore((s) => s.pdfViewer);
 
-  // Controlled text with explicit Undo/Redo stack (Ctrl+Z / Ctrl+Shift+Z per layout-spec.yaml)
   const [inputValue, setInputValue] = useState('');
-  const [undoStack, setUndoStack] = useState<string[]>(['']);
-  const [historyIndex, setHistoryIndex] = useState(0);
+  const [attachments, setAttachments] = useState<ComposerChoice[]>([]);
+  const [composerTrigger, setComposerTrigger] = useState<ReturnType<typeof getComposerTrigger>>(null);
+  const [activeChoice, setActiveChoice] = useState(0);
+  const composerMenuId = useId();
   const [calendarDialog, setCalendarDialog] = useState<CalendarDraftItem[] | null>(null);
   const [clock, setClock] = useState(Date.now());
   useEffect(() => {
@@ -69,8 +255,9 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
 
   useEffect(() => {
     setInputValue('');
-    setUndoStack(['']);
-    setHistoryIndex(0);
+    if (editorRef.current) editorRef.current.textContent = '';
+    setAttachments([]);
+    setComposerTrigger(null);
     setCalendarDialog(null);
   }, [project.id]);
 
@@ -87,14 +274,53 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const followStreamRef = useRef(true);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const composerMenuRef = useRef<HTMLDivElement>(null);
+  const dismissedTrigger = useRef<ReturnType<typeof getComposerTrigger>>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
+
+  const recipientChoices = useMemo<ComposerChoice[]>(() => {
+    const contacts = new Map<string, ComposerChoice>();
+    const add = (email: string, detail: string) => {
+      const address = email.trim();
+      const id = address.toLowerCase();
+      if (address && !contacts.has(id)) contacts.set(id, { kind: 'recipient', id, label: address, detail });
+    };
+    for (const member of project.members) add(member.email, 'Thành viên dự án');
+    for (const resource of project.resources) {
+      if (resource.type === 'mail') add(resource.senderEmail, 'Người gửi đã đồng bộ');
+    }
+    return [ALL_RECIPIENTS, ...contacts.values()];
+  }, [project.members, project.resources]);
+  const referenceChoices = useMemo(() => new Map(
+    [...recipientChoices, ...CHAT_TOOLS].map((choice) => [`${choice.kind}:${choice.id}`, choice]),
+  ), [recipientChoices]);
+  const composerChoices = useMemo(() => {
+    if (!composerTrigger) return [];
+    const query = normalizeComposerSearch(composerTrigger.query);
+    const choices = composerTrigger.kind === 'recipient' ? recipientChoices : CHAT_TOOLS;
+    return choices.filter((choice) =>
+      (!query || normalizeComposerSearch(`${choice.label} ${choice.detail}`).includes(query))
+      && !attachments.some((attached) => attached.kind === choice.kind && attached.id === choice.id)
+    ).slice(0, 10);
+  }, [attachments, composerTrigger, recipientChoices]);
+
+  useEffect(() => {
+    composerMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeChoice]);
 
   const activeSession = useMemo(
     () => chatSessions.find((s) => s.id === activeSessionId && s.projectId === project.id) ?? null,
     [chatSessions, activeSessionId, project.id]
   );
+  const latestDraftMessage = useMemo(() => {
+    const messagesByDraft = new Map<string, string>();
+    for (const message of activeSession?.messages || []) {
+      for (const draft of message.calendarDrafts || []) messagesByDraft.set(draft.id, message.id);
+    }
+    return messagesByDraft;
+  }, [activeSession]);
 
   const allAvailableModels = useMemo(() => {
     const list = modelProviders.flatMap((p) => p.models);
@@ -144,15 +370,6 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
     return () => window.cancelAnimationFrame(frame);
   }, [activeSession?.id, activeSession?.messages.length, lastMessage?.content, lastMessage?.reasoning, lastMessage?.processingSteps?.length]);
 
-  // Auto-grow composer textarea upward toward top without visible scrollbars up to MAX_COMPOSER_HEIGHT
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, MAX_COMPOSER_HEIGHT);
-    el.style.height = `${nextHeight}px`;
-  }, [inputValue]);
-
   // Measure left tab minimum width as the sum of non-wrapping composer controls + readable input width
   useLayoutEffect(() => {
     if (!onMeasureMinWidth) return;
@@ -177,76 +394,101 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
     return () => window.removeEventListener('keydown', handleKey);
   }, [citationsDialog]);
 
-  const updateInputWithHistory = (nextVal: string) => {
-    setInputValue(nextVal);
-    setUndoStack((prev) => {
-      const truncated = prev.slice(0, historyIndex + 1);
-      if (truncated[truncated.length - 1] === nextVal) return truncated;
-      const nextStack = [...truncated.slice(-49), nextVal];
-      setHistoryIndex(nextStack.length - 1);
-      return nextStack;
-    });
+  const syncEditor = (editor: HTMLDivElement, edited = false) => {
+    if (edited) {
+      dismissedTrigger.current = null;
+      const references = new Set(Array.from(editor.querySelectorAll<HTMLElement>('[data-composer-reference]'))
+        .map((node) => node.dataset.composerReference));
+      setAttachments([...references].flatMap((key) => {
+        const choice = key && referenceChoices.get(key);
+        return choice ? [choice] : [];
+      }));
+      const textOnly = editor.cloneNode(true) as HTMLDivElement;
+      textOnly.querySelectorAll('[data-composer-reference]').forEach((node) => node.remove());
+      setInputValue(textOnly.textContent || '');
+    }
+    const trigger = getComposerTrigger(editor);
+    const dismissed = dismissedTrigger.current;
+    if (trigger && dismissed?.node === trigger.node && dismissed.start === trigger.start && dismissed.query === trigger.query) return;
+    if (trigger?.node !== composerTrigger?.node || trigger?.start !== composerTrigger?.start || trigger?.query !== composerTrigger?.query) {
+      setActiveChoice(0);
+    }
+    setComposerTrigger(trigger);
+  };
+
+  // Keep the browser's edit history for typing, reference insertion and deletion.
+  const attachComposerChoice = (choice: ComposerChoice) => {
+    const editor = editorRef.current;
+    if (!editor || !composerTrigger || !editor.contains(composerTrigger.node)) return;
+    const { node, start, end } = composerTrigger;
+    editor.focus();
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const reference = document.createElement('span');
+    reference.contentEditable = 'false';
+    reference.dataset.composerReference = `${choice.kind}:${choice.id}`;
+    reference.className = 'rounded-[6px] bg-[var(--surface-control)] px-1.5 py-0.5 text-[var(--accent-ink)]';
+    reference.textContent = referenceLabel(choice);
+    if (!document.execCommand('insertHTML', false, `${reference.outerHTML}&nbsp;`)) return;
+    syncEditor(editor, true);
+    setComposerTrigger(null);
   };
 
   const handleSend = async () => {
-    const original = inputValue;
-    const trimmed = original.trim();
-    if (!trimmed || isAgentResponding || !activeModel) return;
+    const editor = editorRef.current;
+    if (!editor || !inputValue.trim() || isAgentResponding || !activeModel) return;
+    const original = editor.innerHTML;
+    const trimmed = editor.innerText.replace(/\u00a0/g, ' ').trim();
+    const group = /(?:^|\s)(@all)(?=\s|$)/i.exec(trimmed)?.[1];
+    editor.textContent = '';
     setInputValue('');
-    setUndoStack(['']);
-    setHistoryIndex(0);
-    const sent = await sendChatMessage(trimmed);
-    if (!sent && useWorkspaceStore.getState().activeProjectId === project.id && textareaRef.current?.value === '') {
-      setInputValue(original);
-      setUndoStack(['', original]);
-      setHistoryIndex(1);
+    setAttachments([]);
+    setComposerTrigger(null);
+    const sent = await sendChatMessage(trimmed, {
+      recipientEmails: attachments.flatMap((item) => item.kind === 'recipient' ? [item.label] : []),
+      tools: attachments.flatMap((item) => item.kind === 'tool' ? [item.id] : []),
+      allProjectMembers: Boolean(group),
+      inlineReferences: [...attachments.map(referenceLabel), ...(group ? [group] : [])],
+    });
+    if (!sent && useWorkspaceStore.getState().activeProjectId === project.id
+      && editorRef.current === editor && !editor.textContent) {
+      editor.innerHTML = original;
+      setInputValue(trimmed);
+      setAttachments(attachments);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Alt + Enter -> newline
-    if (e.key === 'Enter' && e.altKey) {
-      e.preventDefault();
-      const el = e.currentTarget;
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      const next = `${inputValue.slice(0, start)}\n${inputValue.slice(end)}`;
-      updateInputWithHistory(next);
-      requestAnimationFrame(() => {
-        if (textareaRef.current) {
-          textareaRef.current.selectionStart = start + 1;
-          textareaRef.current.selectionEnd = start + 1;
-        }
-      });
-      return;
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (composerTrigger) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissedTrigger.current = composerTrigger;
+        setComposerTrigger(null);
+        return;
+      }
+      if (composerChoices.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        const direction = e.key === 'ArrowDown' ? 1 : -1;
+        setActiveChoice((index) => (index + direction + composerChoices.length) % composerChoices.length);
+        return;
+      }
+      if (e.key === 'Enter' && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        const choice = composerChoices[activeChoice] || composerChoices[0];
+        if (choice) attachComposerChoice(choice);
+        return;
+      }
     }
-
-    // Enter (without Alt / Shift) -> send message
     if (e.key === 'Enter' && !e.altKey && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
-      return;
-    }
-
-    // Ctrl + Shift + Z -> redo text
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (historyIndex < undoStack.length - 1) {
-        const nextIdx = historyIndex + 1;
-        setHistoryIndex(nextIdx);
-        setInputValue(undoStack[nextIdx]);
-      }
-      return;
-    }
-
-    // Ctrl + Z -> undo text
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (historyIndex > 0) {
-        const prevIdx = historyIndex - 1;
-        setHistoryIndex(prevIdx);
-        setInputValue(undoStack[prevIdx]);
-      }
+      void handleSend();
     }
   };
 
@@ -314,11 +556,12 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
         }}>
           <div className="max-w-[760px] w-full mx-auto flex flex-col gap-6 pb-4">
             {activeSession?.messages.map((msg) => {
+              const visibleDrafts = (msg.calendarDrafts || []).filter((draft) => latestDraftMessage.get(draft.id) === msg.id);
               if (msg.role === 'user') {
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1.5">
                     <div className="max-w-[80%] rounded-[12px] bg-[var(--surface-card)] text-[var(--text)] px-4 py-3 text-[16px] leading-[24px] whitespace-pre-wrap">
-                      {msg.content}
+                      {renderUserMessage(msg.content, msg.inlineReferences)}
                     </div>
                     <div className="flex items-center gap-1">
                       <button
@@ -378,11 +621,8 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                               <IconChevronRight size={15} stroke={2} />
                             )}
                             <span>
-                              {streaming ? 'Đang xử lý' : 'Thông tin xử lý'}{elapsed !== undefined ? ` · ${elapsed} giây` : ''}
+                              {streaming ? 'Đang xử lý' : 'Chi tiết xử lý'}{elapsed !== undefined ? ` · ${elapsed} giây` : ''}
                             </span>
-                          </span>
-                          <span className="text-[12px] font-normal opacity-80">
-                            {reasoningOpen ? 'Thu gọn' : 'Xem chi tiết'}
                           </span>
                         </button>
                         {reasoningOpen && (
@@ -406,9 +646,16 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                   {msg.streamError && <p role="alert" className="text-[13px] text-[var(--destroy-fg)]">{msg.streamError}{msg.content ? ' Nội dung phía trên là phần nhận được trước khi lỗi, chưa xác nhận đã lưu.' : ''}</p>}
 
                   {/* Agent actions row: copy icon + RL feedback controls + citations quote button */}
-                  {msg.calendarDrafts?.map((draft) => <div key={draft.id} className="w-full rounded-[10px] border border-[var(--border)] p-3 flex items-center gap-3">
-                    <span className="flex-1 min-w-0 text-[13px]">{draft.draft.title || 'Nháp lịch'}{draft.draft.isApproved ? ' · Đã duyệt' : ' · Chưa tạo sự kiện'}</span>
-                    <button type="button" onClick={() => setCalendarDialog([draft, ...(msg.calendarDrafts || []).filter((item) => item.id !== draft.id)])} className="text-[13px] font-semibold text-[var(--accent-ink)] shrink-0 cursor-pointer">Rà soát lịch</button>
+                  {msg.emailDraft && <ChatEmailDraftCard key={msg.emailDraft.id} draft={msg.emailDraft} projectId={project.id} />}
+                  {visibleDrafts.map((draft) => <div key={draft.id} className="w-full rounded-[10px] border border-[var(--border)] p-3 flex items-center gap-3">
+                    <span className="flex-1 min-w-0 text-[13px]">
+                      {draft.draft.title || 'Nháp lịch'}
+                      {draft.draft.date && ` · ${draft.draft.date.split('-').reverse().join('/')}`}
+                      {draft.draft.startTime && ` · ${draft.draft.startTime}`}
+                      {draft.draft.endTime && ` – ${draft.draft.endTime}`}
+                      {draft.draft.isApproved ? ' · Đã duyệt' : ' · Chờ duyệt'}
+                    </span>
+                    <button type="button" onClick={() => setCalendarDialog([draft, ...visibleDrafts.filter((item) => item.id !== draft.id)])} className="text-[13px] font-semibold text-[var(--accent-ink)] shrink-0 cursor-pointer">Rà soát lịch</button>
                   </div>)}
                   {!streaming && msg.streamStatus !== 'error' && <div className="flex items-center gap-1">
                     <button
@@ -505,19 +752,77 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
       )}
 
       {/* chat-component: w.center h.bottom (grows upward as lines wrap, no visible scrollbar) */}
-      <div className="shrink-0 pt-3 max-w-[760px] w-full mx-auto">
+      <div className="relative shrink-0 pt-3 max-w-[760px] w-full mx-auto">
+        {composerTrigger && (
+          <div className="absolute inset-x-0 bottom-full z-30 mb-1 max-w-[460px] rounded-[12px] bg-[var(--surface)] elevated-container">
+            <div className="px-3 py-2 text-[12px] font-semibold text-[var(--text-muted)]">
+              {composerTrigger.kind === 'recipient' ? 'Người nhận email' : 'Công cụ'}
+            </div>
+            <div
+              id={composerMenuId}
+              ref={composerMenuRef}
+              role="listbox"
+              aria-label={composerTrigger.kind === 'recipient' ? 'Người nhận email' : 'Công cụ'}
+              className="scroll-area grid max-h-[280px] gap-0.5 px-1.5 pb-1.5"
+            >
+              {composerChoices.map((choice, index) => (
+                <button
+                  key={choice.id}
+                  id={`${composerMenuId}-${index}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === activeChoice}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveChoice(index)}
+                  onClick={() => attachComposerChoice(choice)}
+                  className={`flex min-w-0 items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left cursor-pointer ${index === activeChoice ? 'bg-[var(--surface-control)]' : ''}`}
+                >
+                  {choice.kind !== 'tool' ? <IconMail size={16} className="shrink-0 text-[var(--text-muted)]" /> : <IconTool size={16} className="shrink-0 text-[var(--text-muted)]" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-semibold text-[var(--text)]">{choice.label}</span>
+                    <span className="block truncate text-[12px] text-[var(--text-muted)]">{choice.detail}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {composerChoices.length === 0 && (
+              <p role="status" className="px-3 pb-3 text-[13px] text-[var(--text-muted)]">
+                {composerTrigger.kind === 'recipient' ? 'Không tìm thấy địa chỉ phù hợp.' : 'Không có công cụ phù hợp.'}
+              </p>
+            )}
+          </div>
+        )}
         <div className="rounded-[16px] bg-[var(--surface-card)] elevated-subtle px-3.5 py-2.5 flex items-end gap-2.5">
-          {/* input-field: full width, auto-grow upward without scrollbar */}
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={inputValue}
-            onChange={(e) => updateInputWithHistory(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Hỏi về PDF, email đã chọn hoặc yêu cầu lập lịch..."
-            aria-label="Nhập tin nhắn"
-            className="flex-1 min-w-0 max-h-[184px] overflow-y-auto no-scrollbar py-2 px-1 bg-transparent border-0 text-[16px] leading-[24px] text-[var(--text)] placeholder:text-[var(--text-muted)] resize-none focus:outline-none"
-          />
+          <div className="relative flex-1 min-w-0">
+            {!inputValue && !attachments.length && (
+              <span aria-hidden="true" className="pointer-events-none absolute left-1 right-1 top-2 truncate text-[16px] leading-[24px] text-[var(--text-muted)]">
+                Nhập tin nhắn · @ người nhận · / công cụ
+              </span>
+            )}
+            <div
+              ref={editorRef}
+              contentEditable
+              role="textbox"
+              aria-multiline="true"
+              aria-label="Nhập tin nhắn"
+              aria-placeholder="Nhập tin nhắn · @ người nhận · / công cụ"
+              aria-autocomplete="list"
+              aria-controls={composerTrigger ? composerMenuId : undefined}
+              aria-activedescendant={composerTrigger && composerChoices[activeChoice] ? `${composerMenuId}-${activeChoice}` : undefined}
+              onInput={(event) => syncEditor(event.currentTarget, true)}
+              onClick={(event) => syncEditor(event.currentTarget)}
+              onKeyUp={(event) => syncEditor(event.currentTarget)}
+              onBlur={() => setComposerTrigger(null)}
+              onKeyDown={handleKeyDown}
+              onPaste={(event) => {
+                event.preventDefault();
+                document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+              }}
+              onDrop={(event) => event.preventDefault()}
+              className="min-h-[40px] max-h-[184px] overflow-y-auto no-scrollbar whitespace-pre-wrap break-words py-2 px-1 text-[16px] leading-[24px] text-[var(--text)] focus:outline-none"
+            />
+          </div>
 
           {/* Model selector button (outline) + Popover */}
           <div className="relative shrink-0" ref={popoverRef}>

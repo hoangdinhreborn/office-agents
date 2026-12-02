@@ -11,6 +11,7 @@ import {
 import { MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import type {
   CalendarEvent,
+  ChatAttachments,
   ChatMessage,
   ChatSession,
   LocalLlmConfig,
@@ -151,6 +152,7 @@ interface WorkspaceState {
     ccEmails: string[];
     subject: string;
     body: string;
+    bodyHtml?: string | null;
     files: ReplyAttachmentFile[];
     links: ReplyAttachmentLink[];
     saveNewEmailsToProject: boolean;
@@ -166,7 +168,7 @@ interface WorkspaceState {
   ) => void;
   updateLocalLlmConfig: (patch: Partial<LocalLlmConfig>) => void;
   rollbackRlAdapter: () => void;
-  sendChatMessage: (content: string) => Promise<boolean>;
+  sendChatMessage: (content: string, attachments?: ChatAttachments) => Promise<boolean>;
   setMessageFeedback: (sessionId: string, messageId: string, feedback: 'up' | 'down') => void;
 
   // Actions — Toasts
@@ -780,19 +782,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().addToast('info', 'Chưa có adapter RL được triển khai để rollback.');
   },
 
-  sendChatMessage: async (content) => {
+  sendChatMessage: async (content, attachments) => {
     const text = content.trim();
     const state = get();
     if (!text || state.isAgentResponding || state.isLoggedOut) return false;
     const project = state.projects.find((p) => p.id === state.activeProjectId);
     if (!project) return false;
     if (!state.selectedModelId) { get().addToast('warning', 'Hãy lưu provider và chọn model trước khi chat.'); return false; }
+    const resourceIds = project.resources.filter((r) => r.selected).map((r) => r.id);
+    if (resourceIds.length > 30) {
+      get().addToast('warning', 'Một lượt chat hỗ trợ tối đa 30 tài nguyên. Hãy bỏ bớt tài nguyên đã chọn.');
+      return false;
+    }
     const session = state.chatSessions.find((s) => s.id === state.activeSessionId && s.projectId === project.id);
     const localId = session?.id || nextId('pending-session');
     const replyId = nextId('stream-reply'), now = new Date().toISOString();
     const chosenModel = state.modelProviders.flatMap((p) => p.models).find((m) => m.id === state.selectedModelId);
     const messages: ChatMessage[] = [
-      { id: nextId('pending-user'), role: 'user', content: text, timestamp: now },
+      { id: nextId('pending-user'), role: 'user', content: text, timestamp: now, inlineReferences: attachments?.inlineReferences },
       { id: replyId, role: 'agent', content: '', timestamp: now, streamStatus: 'streaming',
         modelId: chosenModel?.modelId || chosenModel?.name, processingSteps: ['Đang gửi yêu cầu…'] },
     ];
@@ -806,7 +813,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     let savedSessionId: string | null = null;
     try {
       await streamChat(project.id, session && !session.isLocal ? session.id : null, text,
-        project.resources.filter((r) => r.selected).map((r) => r.id), state.selectedModelId, (event) => {
+        resourceIds, state.selectedModelId, (event) => {
           if (event.type === 'delta') patchReply((m) => ({ content: m.content + event.text }));
           else if (event.type === 'summary') patchReply((m) => ({ reasoning: (m.reasoning || '') + event.text }));
           else if (event.type === 'status') patchReply((m) => ({ processingSteps: [...(m.processingSteps || []), event.text] }));
@@ -816,9 +823,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             patchReply(() => ({ content: event.response, reasoning: event.thinking_process, modelId: event.model_id || undefined,
               providerId: event.provider_id || undefined, fallbackUsed: event.fallback_used, streamStatus: 'complete',
               referencedSourceNames: event.referenced_source_names, processingSteps: event.processing_steps, reasoningDurationSec: event.duration_seconds ?? undefined,
-              calendarDrafts: (event.calendar_data?.drafts || []).map(calendarApi.toCalendarDraftItem) }));
+              calendarDrafts: (event.calendar_data?.drafts || []).map(calendarApi.toCalendarDraftItem),
+              emailDraft: event.email_draft ?? undefined }));
           }
-        });
+        }, attachments);
       if (!savedSessionId) throw new Error('Chưa nhận được định danh phiên đã lưu.');
       const realId = savedSessionId;
       set((current) => ({ chatSessions: current.chatSessions.map((s) => s.id === localId ? { ...s, id: realId, isLocal: false } : s),

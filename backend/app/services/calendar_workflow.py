@@ -114,7 +114,7 @@ def import_legacy_drafts(db: Session):
     db.commit()
 
 
-def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft, revision: int):
+def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft, revision: int, *, commit: bool = True):
     if record.approved_event_id or db.query(CalendarRecord).filter_by(draft_id=record.id).filter(CalendarRecord.status.in_(ACTIVE)).first():
         raise HTTPException(409, "Nháp đã có thao tác tạo lịch. Hãy đối soát hoặc hoàn tác lịch đó trước khi sửa.")
     changed = db.query(CalendarDraftRecord).filter_by(id=record.id, revision=revision).update(
@@ -122,7 +122,8 @@ def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft,
     if not changed:
         db.rollback()
         raise HTTPException(409, "Nháp đã thay đổi ở lượt khác. Mở lại nháp mới nhất trước khi sửa.")
-    db.commit()
+    if commit:
+        db.commit()
     db.refresh(record)
     return draft_payload(db, record)
 
@@ -196,7 +197,7 @@ def conflicts(db: Session, draft: CalendarDraft, exclude_event: CalendarRecord |
     try:
         cloud = google_calendar.list_events_range(start, end)
     except Exception:
-        raise HTTPException(503, "Chưa kiểm tra được lịch Google. Không coi danh sách lỗi là lịch trống.") from None
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
     result = []
     for item in cloud:
         if item.get("transparency") == "transparent":

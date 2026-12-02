@@ -2,20 +2,25 @@
 from datetime import datetime
 import hashlib
 import json
+import mimetypes
 from pathlib import Path
 import re
 
 from fastapi import HTTPException
 from googleapiclient.errors import HttpError
+import nh3
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 
 from app.config import resolve_path, settings
-from app.database.models import DocumentRecord, EmailProcessedRecord, ProjectMemberRecord, SentMailRecord
+from app.database.models import ChatMessageRecord, ChatSessionRecord, DocumentRecord, EmailProcessedRecord, ProjectMemberRecord, SentMailRecord
 from app.integrations.gmail import gmail_service
 from app.llm.ollama import chat_with_llm
 from app.llm.json_output import parse_strict_json
 from app.schemas.email import EmailAttachment
+from app.schemas.chat import ChatEmailDraftView, ChatEmailSend
 from app.schemas.email_reply import MAX_ATTACHMENT_BYTES, ReplyDraft, ReplyDraftRequest, ReplySendRequest
 from app.schemas.llm import token_count
 from app.schemas.project import ProjectMemberInput
@@ -157,11 +162,24 @@ def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
 
 
 def send_payload(record):
+    payload = {"cc": [], "files": [], "links": [], **json.loads(record.payload_json)}
     return {"id": record.id, "project_id": record.project_id, "resource_id": record.resource_id,
-            "solution_id": record.solution_id, **json.loads(record.payload_json), "status": record.status,
+            "solution_id": record.solution_id, **payload, "status": record.status,
             "error": record.error_message, "google_message_id": record.google_message_id,
             "google_thread_id": record.google_thread_id,
             "sent_at": record.sent_at.isoformat() + "Z" if record.sent_at else None}
+
+
+def reviewed_html(value: str | None) -> str | None:
+    if not value:
+        return None
+    return nh3.clean(
+        value,
+        tags={"p", "br", "strong", "b", "em", "i", "u", "s", "ul", "ol", "li", "blockquote", "a"},
+        clean_content_tags={"script", "style"},
+        attributes={"a": {"href"}, "ol": {"start"}},
+        url_schemes={"http", "https", "mailto"},
+    ).strip() or None
 
 
 def mark_sent(db, record, result):
@@ -170,6 +188,9 @@ def mark_sent(db, record, result):
     record.google_thread_id = result.get("thread_id")
     record.sent_at = datetime.utcnow()
     record.error_message = None
+    if record.resource_id.startswith("chat:"):
+        db.commit()
+        return send_payload(record)
     payload = json.loads(record.payload_json)
     source = source_record(db, record.project_id, record.resource_id)
     source.selected_solution_id, source.replied_at = record.solution_id, record.sent_at
@@ -191,7 +212,7 @@ def reconcile_reply(db: Session, project_id: str, send_id: str, fallback: ReplyS
         if fallback is None or str(fallback.request_id) != send_id:
             raise HTTPException(404, "Chưa tìm thấy lượt gửi này. Kiểm tra hộp Đã gửi trước khi tạo lượt gửi mới.")
         source_record(db, project_id, fallback.resource_id)
-        payload = fallback.model_dump(mode="json", exclude={"request_id", "approved", "resource_ids", "resource_id", "solution_id"})
+        payload = fallback.model_dump(mode="json", exclude={"request_id", "approved", "resource_ids", "resource_id", "solution_id", "body_html"})
         payload["files"] = []
         # The original upload may still be in transit. Reserve a failed attempt
         # under the same key so it cannot dispatch later after this check returns.
@@ -223,6 +244,21 @@ def safe_filename(raw):
     return name
 
 
+async def read_mail_uploads(files: list[UploadFile]) -> list[EmailAttachment]:
+    if len(files) > 20:
+        raise HTTPException(413, "Tối đa 20 tệp đính kèm.")
+    attachments = []
+    total = 0
+    for file in files:
+        content = await file.read(MAX_ATTACHMENT_BYTES - total + 1)
+        total += len(content)
+        if total > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(413, "Tổng tệp đính kèm vượt 18 MiB.")
+        filename = safe_filename(file.filename or "attachment")
+        attachments.append(EmailAttachment(filename, mimetypes.guess_type(filename)[0] or "application/octet-stream", content))
+    return attachments
+
+
 def prepare_message(source, req, attachments, rfc_id):
     # Every operation here is local validation or a Gmail read. Report a clear
     # preflight failure before reserving a send attempt or issuing a write.
@@ -239,7 +275,10 @@ def prepare_message(source, req, attachments, rfc_id):
             canonical = lambda value: re.sub(r"^(?:re:\s*)+", "", value.strip(), flags=re.I)
             if canonical(req.subject).casefold() == canonical(reply["subject"]).casefold():
                 thread_id = reply["thread_id"]
-        return gmail_service.build_message(req.to, req.subject, req.body, cc=req.cc, attachments=attachments, headers=headers), thread_id
+        return gmail_service.build_message(
+            req.to, req.subject, req.body, cc=getattr(req, "cc", []), attachments=attachments, headers=headers,
+            body_html=req.body_html,
+        ), thread_id
     except HTTPException:
         raise
     except PermissionError as exc:
@@ -253,6 +292,7 @@ def prepare_message(source, req, attachments, rfc_id):
 @project_operation
 def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: list[EmailAttachment]):
     source = source_record(db, project_id, req.resource_id)
+    req = req.model_copy(update={"body_html": reviewed_html(req.body_html)})
     attachments = list(uploads)
     file_metadata = [{"id": f"upload-{index}", "name": item.filename, "size_bytes": len(item.data), "source": "upload"} for index, item in enumerate(uploads)]
     total = sum(len(item.data) for item in attachments)
@@ -282,6 +322,8 @@ def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: lis
     if any(link.url not in req.body for link in req.links):
         raise HTTPException(422, "Có liên kết đã chọn nhưng chưa có trong nội dung thư. Gắn lại liên kết hoặc gỡ khỏi danh sách trước khi gửi.")
     payload = req.model_dump(mode="json", exclude={"request_id", "approved", "resource_ids", "resource_id", "solution_id"})
+    if req.body_html is None:
+        payload.pop("body_html")
     payload["files"] = file_metadata
     fingerprint = {"payload": payload, "resource_id": req.resource_id, "solution_id": req.solution_id,
                    "file_hashes": [hashlib.sha256(item.data).hexdigest() for item in attachments]}
@@ -302,6 +344,10 @@ def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: lis
                            rfc_message_id=rfc_id, status="sending")
     db.add(record)
     db.commit()
+    return dispatch_prepared(db, record, message, thread_id)
+
+
+def dispatch_prepared(db, record, message, thread_id):
     try:
         result = gmail_service.send_prepared_message(message, thread_id)
     except Exception as exc:
@@ -315,3 +361,70 @@ def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: lis
     # If commit fails after Google accepted the message, the previously saved
     # sending record survives and is reconciled by its stable Message-ID.
     return mark_sent(db, record, result)
+
+
+def chat_email_view(db: Session, message_id: str, project_id: str, draft: dict) -> ChatEmailDraftView:
+    record = owned_query(db, SentMailRecord, project_id).filter_by(id=message_id, resource_id=f"chat:{message_id}").first()
+    if record is None:
+        return ChatEmailDraftView(id=message_id, **draft)
+    return ChatEmailDraftView(id=message_id, status=record.status, error=record.error_message, **json.loads(record.payload_json))
+
+
+def _chat_email_source(db: Session, project_id: str, message_id: str) -> dict:
+    record = db.query(ChatMessageRecord).join(ChatSessionRecord, ChatSessionRecord.id == ChatMessageRecord.session_id).filter(
+        ChatMessageRecord.id == message_id, ChatMessageRecord.role == "ai", ChatSessionRecord.project_id == project_id,
+    ).first()
+    draft = json.loads(record.metadata_json or "{}").get("email_draft") if record else None
+    if not isinstance(draft, dict):
+        raise HTTPException(404, "Không tìm thấy nháp email trong dự án.")
+    return draft
+
+
+@project_operation
+def send_chat_email(db: Session, project_id: str, message_id: str, req: ChatEmailSend,
+                    uploads: list[EmailAttachment] | None = None) -> ChatEmailDraftView:
+    draft = _chat_email_source(db, project_id, message_id)
+    resource_id = f"chat:{message_id}"
+    records = owned_query(db, SentMailRecord, project_id).filter_by(id=message_id, resource_id=resource_id)
+    record = records.first()
+    if record and record.status != "failed":
+        return chat_email_view(db, message_id, project_id, draft)
+
+    req = req.model_copy(update={"body_html": reviewed_html(req.body_html)})
+    uploads = uploads or []
+    payload = json.dumps({
+        **req.model_dump(exclude={"all_project_members"}),
+        "all_project_members": bool(draft.get("all_project_members")),
+        "files": [{"id": f"upload-{index}", "name": file.filename, "size_bytes": len(file.data), "source": "upload"}
+                  for index, file in enumerate(uploads)],
+    }, ensure_ascii=False, sort_keys=True)
+    rfc_id = f"<chat-{message_id}@office-agents.local>"
+    message, thread_id = prepare_message(None, req, uploads, rfc_id)
+    values = {"payload_json": payload, "request_hash": hashlib.sha256(payload.encode()).hexdigest(),
+              "status": "sending", "error_message": None}
+    if record:
+        if not records.filter_by(status="failed").update(values):
+            db.rollback()
+            return chat_email_view(db, message_id, project_id, draft)
+    else:
+        record = SentMailRecord(id=message_id, project_id=project_id, resource_id=resource_id, solution_id=message_id,
+                                rfc_message_id=rfc_id, **values)
+        db.add(record)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if records.first() is None:
+            raise
+        return chat_email_view(db, message_id, project_id, draft)
+    dispatch_prepared(db, record, message, thread_id)
+    return chat_email_view(db, message_id, project_id, draft)
+
+
+@project_operation
+def check_chat_email(db: Session, project_id: str, message_id: str) -> ChatEmailDraftView:
+    draft = _chat_email_source(db, project_id, message_id)
+    record = owned_query(db, SentMailRecord, project_id).filter_by(id=message_id, resource_id=f"chat:{message_id}").first()
+    if record and record.status in ("sending", "uncertain"):
+        reconcile_reply(db, project_id, record.id)
+    return chat_email_view(db, message_id, project_id, draft)

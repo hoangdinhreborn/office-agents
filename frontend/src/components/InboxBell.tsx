@@ -323,7 +323,7 @@ export function InboxBell({ expanded }: { expanded: boolean }) {
               disabled={settingsBusy || !settings || !account || !settings.connected} aria-describedby={`${heading}-ai-help`}
               onChange={(event) => void performSettings({ ai_classification_enabled: event.target.checked })} className="size-4 shrink-0 accent-[#FCA311]" />
           </label>
-          <p id={`${heading}-ai-help`} className="text-[var(--text-muted)]">Mặc định tắt. Khi bật, AI chạy cục bộ để hỗ trợ phân loại nếu quy tắc chưa xác định được nhãn. Tùy chọn này không tự bật theo dõi Inbox.</p>
+          <p id={`${heading}-ai-help`} className="text-[var(--text-muted)]">Dùng AI cục bộ khi quy tắc chưa xác định được nhãn.</p>
           {settings?.warning && <p role="status" className="break-words">{settings.warning}</p>}
           {settingsError && <div><p role="alert">{settingsError}</p><button type="button" className={actionStyle} onClick={() => void performSettings()}>Tải lại trạng thái</button></div>}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2">

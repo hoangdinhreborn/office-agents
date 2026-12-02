@@ -14,6 +14,12 @@ const labels = ['Không lặp', 'Hằng ngày', 'Hằng tuần theo ngày đã c
   'Hằng tháng vào thứ cuối cùng tương ứng', 'Hằng năm theo ngày đã chọn', 'Các ngày thứ Hai–thứ Sáu', 'Tùy chỉnh…'];
 const inputClass = 'w-full h-9 px-2.5 rounded-[8px] bg-[var(--surface-control)] text-[13px] text-[var(--text)]';
 
+function suggestedEndTime(start: string): string {
+  if (!/^(?:[01]\d|2[0-2]):[0-5]\d$/.test(start)) return '';
+  const [hour, minute] = start.split(':');
+  return `${String(Number(hour) + 1).padStart(2, '0')}:${minute}`;
+}
+
 export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts = EMPTY_ITEMS }: {
   projectId: string; resourceId?: string | null; initialDrafts?: CalendarDraftItem[];
 }) {
@@ -21,7 +27,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   const addToast = useWorkspaceStore((s) => s.addToast);
   const [items, setItems] = useState(initialDrafts);
   const [item, setItem] = useState<CalendarDraftItem | null>(initialDrafts[0] || null);
-  const [draft, setDraft] = useState<ScheduleDraft>(initialDrafts[0]?.draft || api.emptySchedule());
+  const [draftInput, setDraft] = useState<ScheduleDraft>(initialDrafts[0]?.draft || api.emptySchedule());
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
@@ -34,6 +40,9 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   const [checkNonce, setCheckNonce] = useState(0);
   const [allowConflicts, setAllowConflicts] = useState(false);
   const locked = Boolean(item?.eventId);
+  const suggestedEnd = !locked && draftInput.date && !draftInput.allDay && !draftInput.endTime
+    ? suggestedEndTime(draftInput.startTime) : '';
+  const draft = suggestedEnd ? { ...draftInput, endTime: suggestedEnd } : draftInput;
   const complete = Boolean(draft.title.trim() && draft.date && (!draft.hasDeadline || draft.deadlineDate)
     && (draft.allDay || (draft.startTime && draft.endTime && draft.endTime > draft.startTime)));
   const draftKey = JSON.stringify([draft.date, draft.startTime, draft.endTime, draft.allDay, complete]);
@@ -65,7 +74,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
     setItems((old) => [next, ...old.filter((row) => row.id !== next.id)]);
   };
   const persist = async () => {
-    if (item && !dirty) return item;
+    if (item && !dirty && !suggestedEnd) return item;
     const saved = await api.saveDraft(projectId, resourceId, item, draft);
     accept(saved); return saved;
   };
@@ -74,7 +83,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   };
   const save = async () => {
     setBusy(true); setError(null);
-    try { await persist(); addToast('success', 'Đã lưu nháp lịch. Chưa tạo sự kiện Google.'); await refresh(projectId); }
+    try { await persist(); addToast('success', 'Đã lưu nháp lịch.'); await refresh(projectId); }
     catch (e) { setError(e instanceof Error ? e.message : 'Không lưu được nháp.'); }
     finally { setBusy(false); }
   };
@@ -86,7 +95,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
       currentItem = saved;
       const result = await api.approveDraft(projectId, saved, allowConflicts);
       accept(result.draft);
-      addToast(result.warning ? 'warning' : 'success', result.warning || (result.isDuplicate ? 'Đã xác nhận lịch hiện có trên Google; không tạo đúp.' : 'Đã tạo lịch trên Google Calendar.'), 'Hoàn tác', async () => {
+      addToast(result.warning ? 'warning' : 'success', result.warning || (result.isDuplicate ? 'Sự kiện đã có trên Google Calendar.' : 'Đã tạo lịch trên Google Calendar.'), 'Hoàn tác', async () => {
         try { await api.undoEvent(projectId, result.event.id); await refresh(projectId); accept(await api.readDraft(projectId, saved.id)); addToast('success', 'Đã xóa lịch trên Google và giữ lại nháp.'); }
         catch (e) { addToast('warning', e instanceof Error ? e.message : 'Chưa hoàn tác được lịch.'); }
       });
@@ -130,19 +139,26 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   };
 
   return <div className="flex flex-col gap-3">
-    <div className="flex items-center gap-2 flex-wrap">
-      {items.length > 0 && <select aria-label="Chọn nháp lịch" disabled={busy} value={item?.id || ''} className={`${inputClass} flex-1`}
+    {(items.length > 1 || resourceId) && <div className="flex items-center gap-2 flex-wrap">
+      {items.length > 1 && <select aria-label="Chọn nháp lịch" disabled={busy} value={item?.id || ''} className={`${inputClass} flex-1`}
         onChange={(e) => { if (dirty) { setError('Lưu hoặc bỏ thay đổi trước khi chuyển nháp.'); return; } const next = items.find((row) => row.id === e.target.value); if (next) accept(next); }}>
         {items.map((row, index) => <option key={row.id} value={row.id}>{row.draft.title || `Nháp ${index + 1}`}{row.draft.isApproved ? ' · Đã duyệt' : ''}</option>)}
       </select>}
       {resourceId && <button type="button" disabled={busy} onClick={() => void extract()} className="text-[12px] font-semibold text-[var(--accent-ink)] disabled:opacity-50 cursor-pointer">Trích xuất từ nguồn</button>}
-    </div>
-    {draft.needsConfirmation && !draft.isApproved && <p className="text-[12px] text-[var(--warning-fg)]">Nguồn chưa có đủ khung giờ sự kiện hoặc cần xác nhận. Hãy rà soát và bổ sung trên nháp trước khi duyệt.</p>}
+    </div>}
+    {suggestedEnd && <p className="text-[12px] text-[var(--text-muted)]">
+      Giờ kết thúc gợi ý là {suggestedEnd}, sau giờ bắt đầu 60 phút. Bạn có thể sửa trước khi duyệt.
+    </p>}
+    {!suggestedEnd && draft.needsConfirmation && !draft.isApproved && <p className="text-[12px] text-[var(--warning-fg)]">
+      {draft.date && draft.startTime && !draft.endTime && !draft.allDay
+        ? `Bắt đầu lúc ${draft.startTime}, ngày ${draft.date.split('-').reverse().join('/')}. Bổ sung giờ kết thúc để duyệt lịch.`
+        : 'Nguồn chưa có đủ khung giờ sự kiện hoặc cần xác nhận. Hãy rà soát và bổ sung trên nháp trước khi duyệt.'}
+    </p>}
     {locked && <p className="text-[12px] text-[var(--text-muted)]">{draft.isApproved ? 'Đã duyệt lịch. Mở Google Calendar để xem sự kiện; hoàn tác trước khi sửa nháp.' : 'Thao tác với Google chưa hoàn tất. Kiểm tra lại kết quả hoặc hoàn tác cùng sự kiện.'}</p>}
     <fieldset disabled={busy || locked} className="flex flex-col gap-3 disabled:opacity-70">
       <label className="text-[13px] font-semibold">Tiêu đề lịch<input aria-label="Tiêu đề lịch" className={inputClass} value={draft.title} onChange={(e) => edit({ title: e.target.value })} /></label>
       <div className="flex gap-2 flex-wrap">
-        <input type="date" aria-label="Ngày diễn ra" className={`${inputClass} flex-1 min-w-[130px]`} value={draft.date} onChange={(e) => edit({ date: e.target.value })} />
+        <input type="date" lang="vi-VN" aria-label="Ngày diễn ra" className={`${inputClass} flex-1 min-w-[130px]`} value={draft.date} onChange={(e) => edit({ date: e.target.value })} />
         {!draft.allDay && <>
           <input type="time" aria-label="Giờ bắt đầu" className={`${inputClass} !w-auto`} value={draft.startTime} onChange={(e) => edit({ startTime: e.target.value })} />
           <input type="time" aria-label="Giờ kết thúc" className={`${inputClass} !w-auto`} value={draft.endTime} onChange={(e) => edit({ endTime: e.target.value })} />
@@ -176,7 +192,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
     {error && <div role="alert" className="text-[12px] text-[var(--destroy-fg)]"><p>{error}</p>{item && <button type="button" disabled={busy} onClick={() => void recover()} className="underline cursor-pointer">Nạp lại nháp đã lưu (bỏ thay đổi chưa lưu)</button>}</div>}
     <div className="flex gap-2 items-center justify-end flex-wrap">
       {dirty && <button type="button" disabled={busy} onClick={() => { setDraft(item?.draft || api.emptySchedule()); setDirty(false); setError(null); }} className="text-[12px] cursor-pointer">Bỏ thay đổi</button>}
-      {!locked && <button type="button" disabled={busy || (!dirty && Boolean(item))} onClick={() => void save()} className="px-3 h-9 rounded-[8px] bg-[var(--surface-control)] text-[13px] disabled:opacity-50 cursor-pointer">Lưu nháp</button>}
+      {!locked && <button type="button" disabled={busy || (!dirty && Boolean(item) && !suggestedEnd)} onClick={() => void save()} className="px-3 h-9 rounded-[8px] bg-[var(--surface-control)] text-[13px] disabled:opacity-50 cursor-pointer">Lưu nháp</button>}
       {item?.eventId && !draft.isApproved && <button type="button" disabled={busy} onClick={() => void undo()} className="px-3 h-9 text-[13px] text-[var(--destroy-fg)] disabled:opacity-50 cursor-pointer">{item.operationStatus === 'deleting' ? 'Thử hoàn tác lại' : 'Hoàn tác lịch'}</button>}
       {draft.isApproved && item?.googleLink && <a href={item.googleLink} target="_blank" rel="noopener noreferrer" className="px-3 h-9 rounded-[8px] border border-[var(--border)] text-[13px] font-semibold text-[var(--accent-ink)] inline-flex items-center">Mở Google Calendar</a>}
       {draft.isApproved && item?.eventId && <DropdownMenu>

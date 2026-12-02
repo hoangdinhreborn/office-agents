@@ -11,16 +11,15 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
-import mimetypes
 
 from app.agents.email_agent import email_agent, EmailAnalysisResult
 from app.config import resolve_path, settings
 from app.database.database import get_db
 from app.database.models import EmailProcessedRecord, ProjectRecord, SentMailRecord
 from app.integrations.gmail import gmail_service
-from app.schemas.email import EmailAttachment, EmailMessage
-from app.schemas.email_reply import MAX_ATTACHMENT_BYTES, ReplyDraft, ReplyDraftRequest, ReplySendRequest
-from app.services.email_reply import create_reply_draft, reconcile_reply, safe_filename, send_payload, send_reply, source_record
+from app.schemas.email import EmailMessage
+from app.schemas.email_reply import ReplyDraft, ReplyDraftRequest, ReplySendRequest
+from app.services.email_reply import create_reply_draft, read_mail_uploads, reconcile_reply, send_payload, send_reply, source_record
 from app.services.email_poller import email_poller
 from app.services.email_sync_jobs import start_job, job_status
 from app.services.projects import require_project
@@ -107,7 +106,7 @@ def draft_solution_reply(req: ReplyDraftRequest, project_id: str = Depends(proje
 
 @router.post("/reply-send")
 async def send_solution_reply(
-    payload: str = Form(..., max_length=100000), files: list[UploadFile] = File(default=[]),
+    payload: str = Form(..., max_length=320000), files: list[UploadFile] = File(default=[]),
     project_id: str = Depends(project_scope), db: Session = Depends(get_db),
 ):
     try:
@@ -116,15 +115,8 @@ async def send_solution_reply(
         raise HTTPException(422, "Thông tin gửi thư không hợp lệ: kiểm tra người nhận, tiêu đề, nội dung và bước duyệt gửi.") from exc
     if len(files) + len(set(req.resource_ids)) > 20:
         raise HTTPException(413, "Tối đa 20 tệp đính kèm.")
-    attachments, total = [], 0
     try:
-        for file in files:
-            content = await file.read(MAX_ATTACHMENT_BYTES - total + 1)
-            total += len(content)
-            if total > MAX_ATTACHMENT_BYTES:
-                raise HTTPException(413, "Tổng tệp đính kèm vượt 18 MiB.")
-            filename = safe_filename(file.filename or "attachment")
-            attachments.append(EmailAttachment(filename, mimetypes.guess_type(filename)[0] or "application/octet-stream", content))
+        attachments = await read_mail_uploads(files)
         return await run_in_threadpool(send_reply, db, project_id, req, attachments)
     finally:
         for file in files:

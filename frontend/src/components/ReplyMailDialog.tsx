@@ -26,6 +26,7 @@ import type {
 } from '../types/workspace';
 import * as emailReplyApi from '../lib/email-reply-api';
 import { formatBytesVi, memberEmailSchema } from '../utils/format';
+import { EmailBodyEditor, plainEmailHtml, type EmailBody } from './EmailBodyEditor';
 
 interface ReplyMailDialogProps {
   open: boolean;
@@ -145,9 +146,11 @@ function syncAttachmentBlockInBody(
   const markerIdx = currentBody.indexOf(marker);
   if (markerIdx !== -1) {
     const before = currentBody.slice(0, markerIdx).trimEnd();
-    const afterMarker = currentBody.slice(markerIdx);
-    const doubleNewlineIdx = afterMarker.indexOf('\n\n');
-    const after = doubleNewlineIdx !== -1 ? afterMarker.slice(doubleNewlineIdx + 2) : '';
+    const lines = currentBody.slice(markerIdx).split('\n');
+    let end = 1;
+    if (!lines[end]?.trim() && lines[end + 1]?.startsWith('- ')) end++;
+    while (lines[end]?.startsWith('- ')) end++;
+    const after = lines.slice(end).join('\n').trimStart();
     return [before, nextBlock, after].filter(Boolean).join('\n\n');
   }
 
@@ -164,6 +167,28 @@ function syncAttachmentBlockInBody(
   }
 
   return `${currentBody.trimEnd()}\n\n${nextBlock}`;
+}
+
+function syncAttachmentBlock(current: EmailBody, files: ReplyAttachmentFile[], links: ReplyAttachmentLink[]): EmailBody {
+  const text = syncAttachmentBlockInBody(current.text, files, links);
+  if (!current.html) return { text };
+  const marker = 'Tài liệu & liên kết đính kèm:';
+  const template = document.createElement('template');
+  template.innerHTML = current.html;
+  const children = [...template.content.children];
+  const heading = children.find((node) => node.textContent?.startsWith(marker));
+  const next = buildAttachmentBlock(files, links);
+  const block = document.createElement('template');
+  if (next) block.innerHTML = plainEmailHtml(next);
+  if (heading) {
+    const list = heading.nextElementSibling;
+    if (list?.tagName === 'UL') list.remove();
+    heading.replaceWith(block.content);
+  } else if (next) {
+    const signoff = children.find((node) => /^(Rất mong nhận được phản hồi|Mọi người xem qua|Trân trọng,|Cảm ơn mọi người,)/.test(node.textContent || ''));
+    template.content.insertBefore(block.content, signoff ?? null);
+  }
+  return { text, html: template.innerHTML };
 }
 
 function isValidHttpUrl(value: string): boolean {
@@ -205,7 +230,8 @@ export function ReplyMailDialog({
   const [saveNewEmailsToProject, setSaveNewEmailsToProject] = useState(true);
 
   const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
+  const [editorBody, setEditorBody] = useState<EmailBody>({ text: '' });
+  const body = editorBody.text;
 
   // Smart suggested slots + multi-file & multi-link lists
   const [suggestedSlots, setSuggestedSlots] = useState<SuggestedSlot[]>([]);
@@ -289,7 +315,7 @@ export function ReplyMailDialog({
     setFormError(null);
     setIsSending(false);
 
-    setBody('');
+    setEditorBody({ text: '' });
     setDraftNote(null);
     setPendingSendId(null);
     setHistoryReady(false);
@@ -399,7 +425,7 @@ export function ReplyMailDialog({
     }
     setFormError(null);
     setFiles(nextFiles);
-    setBody((prev) => syncAttachmentBlockInBody(prev, nextFiles, links));
+    setEditorBody((prev) => syncAttachmentBlock(prev, nextFiles, links));
     if (activeFileSlotId) {
       dismissSlot(activeFileSlotId);
       setActiveFileSlotId(null);
@@ -426,7 +452,7 @@ export function ReplyMailDialog({
     }
     setFormError(null);
     setFiles(nextFiles);
-    setBody((prev) => syncAttachmentBlockInBody(prev, nextFiles, links));
+    setEditorBody((prev) => syncAttachmentBlock(prev, nextFiles, links));
     if (!already && activeFileSlotId) {
       dismissSlot(activeFileSlotId);
       setActiveFileSlotId(null);
@@ -436,7 +462,7 @@ export function ReplyMailDialog({
   const handleRemoveFile = (fileId: string) => {
     const nextFiles = files.filter((f) => f.id !== fileId);
     setFiles(nextFiles);
-    setBody((prev) => syncAttachmentBlockInBody(prev, nextFiles, links));
+    setEditorBody((prev) => syncAttachmentBlock(prev, nextFiles, links));
   };
 
   const handleOpenLinkForm = (slot?: SuggestedSlot) => {
@@ -462,7 +488,7 @@ export function ReplyMailDialog({
     };
     const nextLinks = [...links, newLink];
     setLinks(nextLinks);
-    setBody((prev) => syncAttachmentBlockInBody(prev, files, nextLinks));
+    setEditorBody((prev) => syncAttachmentBlock(prev, files, nextLinks));
 
     if (activeLinkSlotId) {
       dismissSlot(activeLinkSlotId);
@@ -477,7 +503,7 @@ export function ReplyMailDialog({
   const handleRemoveLink = (linkId: string) => {
     const nextLinks = links.filter((l) => l.id !== linkId);
     setLinks(nextLinks);
-    setBody((prev) => syncAttachmentBlockInBody(prev, files, nextLinks));
+    setEditorBody((prev) => syncAttachmentBlock(prev, files, nextLinks));
   };
 
   async function requestDraft(recipients: string[], cc: string[], attachments: ReplyAttachmentFile[], linkItems: ReplyAttachmentLink[], forceDraft = false) {
@@ -485,6 +511,7 @@ export function ReplyMailDialog({
     setIsDrafting(true);
     setDraftNote(null);
     setFormError(null);
+    let checkingSendHistory = true;
     try {
       const attempts = await emailReplyApi.loadReplySends(project.id, resource.id);
       if (version !== draftRequestRef.current) return;
@@ -493,18 +520,21 @@ export function ReplyMailDialog({
       if (pending) {
         setPendingSendId(pending.id);
         setToEmails(pending.toEmails); setCcEmails(pending.ccEmails); setShowCc(pending.ccEmails.length > 0);
-        setSubject(pending.subject); setBody(pending.body); setFiles(pending.files); setLinks(pending.links);
+        setSubject(pending.subject); setEditorBody({ text: pending.body, html: pending.bodyHtml }); setFiles(pending.files); setLinks(pending.links);
         setFormError(pending.error || 'Có lượt gửi trước chưa được xác nhận. Kiểm tra kết quả trước khi soạn thư mới.');
         return;
       }
+      checkingSendHistory = false;
       const draft = await emailReplyApi.draftReply(project.id, resource.id, solution.id, recipients, cc, attachments, linkItems, selectedModelId, forceDraft);
       if (version !== draftRequestRef.current) return;
-      setSubject(draft.subject); setBody(draft.body);
+      setSubject(draft.subject); setEditorBody({ text: draft.body });
       setDraftNote(draft.should_reply ? null : draft.note || 'Phương án này là việc nội bộ, không cần phản hồi người gửi. Bạn vẫn có thể tự soạn thư nếu muốn.');
     } catch (error) {
       if (version === draftRequestRef.current) setFormError(
         error instanceof DOMException && ['TimeoutError', 'AbortError'].includes(error.name)
-          ? 'Quá thời gian chờ soạn nháp hoặc kiểm tra lịch sử gửi. Nội dung hiện tại được giữ nguyên; hãy thử lại.'
+          ? checkingSendHistory
+            ? 'Kiểm tra lịch sử gửi mất quá nhiều thời gian. Hãy thử lại.'
+            : 'Soạn nháp mất quá nhiều thời gian. Hãy thử lại.'
           : error instanceof Error ? error.message : 'Chưa soạn được nháp.');
     } finally {
       if (version === draftRequestRef.current) setIsDrafting(false);
@@ -530,7 +560,7 @@ export function ReplyMailDialog({
       const result = await sendSolutionReplyMail({
         requestId: requestIdRef.current, pendingSendId: pendingSendId || undefined,
         projectId: project.id, resourceId: resource.id, solutionId: solution.id,
-        toEmails, ccEmails, subject, body, files, links, saveNewEmailsToProject,
+        toEmails, ccEmails, subject, body, bodyHtml: editorBody.html || plainEmailHtml(body), files, links, saveNewEmailsToProject,
       });
       if (!result.ok) {
         setFormError(result.error || 'Không thể xác nhận gửi email.');
@@ -1109,7 +1139,7 @@ export function ReplyMailDialog({
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2">
               <label
-                htmlFor="reply-body-textarea"
+                htmlFor="reply-body-editor"
                 className="text-[13px] leading-[18px] font-semibold text-[var(--text)]"
               >
                 Nội dung email
@@ -1128,14 +1158,8 @@ export function ReplyMailDialog({
               <span className="text-[12px] text-[var(--text-muted)]">{historyReady ? 'Đang soạn nội dung theo phương án đã chọn…' : 'Đang kiểm tra trạng thái gửi trước đó…'}</span>
               {[100, 85, 65].map((width) => <div key={width} className="h-3 rounded bg-[var(--surface-control)] animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />)}
             </div>}
-            <textarea
-              id="reply-body-textarea"
-              rows={9}
-              placeholder={draftNote ? 'Có thể bấm Vẫn soạn nháp hoặc nhập nội dung tại đây.' : formError ? 'Chưa soạn được nháp. Xem lỗi bên dưới hoặc nhập nội dung tại đây.' : 'Nội dung email sẽ hiện ở đây…'}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              className="w-full p-3 rounded-[10px] bg-transparent border border-[var(--border)] text-[14px] leading-[22px] text-[var(--text)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-hover)] resize-y min-h-[150px]"
-            />
+            <EmailBodyEditor id="reply-body-editor" value={editorBody} onChange={setEditorBody}
+              disabled={isSending || Boolean(pendingSendId)} />
           </div>
 
           {formError && (

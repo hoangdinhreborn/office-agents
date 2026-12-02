@@ -6,6 +6,7 @@ Tools read only selected persisted sources or propose unsaved calendar drafts.
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import logging
 import re
 import time
 from typing import Annotated, Literal
@@ -14,8 +15,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.calendar_agent import CalendarEventSchema, VN_TZ, to_calendar_draft
-from app.database.models import DocumentRecord, EmailProcessedRecord
+from app.agents.calendar_agent import CLOCK_PATTERN, CONFIDENCE_THRESHOLD, CalendarEventSchema, VN_TZ, to_calendar_draft
+from app.database.models import DocumentRecord, EmailProcessedRecord, ProjectMemberRecord
 from app.llm.ollama import LLMResponse, chat_with_llm_safe
 from app.llm.json_output import parse_strict_json as _strict_json
 from app.llm.prompts import SYSTEM_CALENDAR_PROMPT
@@ -23,6 +24,10 @@ from app.services.email_ingest import stored_email_pdfs
 from app.services.daily_overview import daily_overview, MEMORY_RESOURCE_ID
 from app.services.llm_settings import LLMError
 from app.services.projects import owned_query, require_project
+from app.schemas.calendar import CalendarDraft
+from app.schemas.chat import ChatEmailDraft, ChatToolName
+
+logger = logging.getLogger(__name__)
 
 MAX_MODEL_CALLS = 8
 MAX_TOOL_CALLS = 12
@@ -55,7 +60,24 @@ class ProposeCalendar(StrictModel):
     evidence_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
-Tool = Annotated[SearchSources | ReadSource | ProposeCalendar, Field(discriminator="name")]
+class UpdateCalendarTime(StrictModel):
+    name: Literal["update_calendar_draft_time"]
+    draft_id: str = Field(min_length=1, max_length=36)
+    request_quote: str = Field(min_length=2, max_length=1000)
+    start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+class ComposeEmail(StrictModel):
+    name: Literal["compose_email_draft"]
+    request_quote: str = Field(min_length=3, max_length=1000)
+    recipient_scope: Literal["unspecified", "project_members"] = "unspecified"
+    to: list[str] = Field(default_factory=list, max_length=30)
+    subject: str = Field(min_length=1, max_length=255)
+    body: str = Field(min_length=1, max_length=12000)
+
+
+Tool = Annotated[SearchSources | ReadSource | ProposeCalendar | UpdateCalendarTime | ComposeEmail, Field(discriminator="name")]
 
 
 class ToolTurn(StrictModel):
@@ -102,6 +124,8 @@ class ProjectChatRun:
     source_names: list[str]
     receipts: list[dict]
     intent: str = "CHAT"
+    draft_update: tuple[str, int, CalendarDraft] | None = None
+    email_draft: ChatEmailDraft | None = None
 
 
 @dataclass
@@ -195,6 +219,8 @@ Chỉ các nguồn trong catalog của lượt này được đọc. Lịch sử
 search_sources(query) tìm các đoạn phù hợp theo từ khóa trong nguồn đã chọn; đổi query nếu chưa đủ dữ kiện.
 read_source(source_id,page?,offset=0) đọc cửa sổ tối đa 1800 ký tự của một trang; next_offset dùng để đọc tiếp và giữ overlap 200 ký tự. Chỉ dùng source_id từ catalog. Không suy ra toàn bộ tài liệu từ một cửa sổ.
 propose_calendar_drafts(request_quote,evidence_ids) trích xuất nháp từ lời yêu cầu và các bằng chứng đã đọc, không ghi DB/Google; chỉ gọi khi người dùng yêu cầu lịch. request_quote phải sao chép nguyên văn chỉ dẫn yêu cầu lịch từ request hiện tại; không lấy từ nguồn/lịch sử. Không tự soạn/gửi mail. Tool trả biên nhận trạng thái để bạn biết việc nào thực sự đã làm.
+update_calendar_draft_time dùng để bổ sung hoặc đổi giờ của nháp trong editable_calendar_drafts. Khi người dùng nối tiếp bằng một giờ (ví dụ “cỡ 8h đi”), cập nhật nháp đang nói tới, không tạo nháp mới. Dùng tiêu đề, ngày và ngữ cảnh gần nhất để xác định nháp và phân biệt sáng/tối. Nếu chưa rõ nháp nào hoặc chưa rõ sáng/tối, hỏi lại. Chỉ truyền giờ được yêu cầu, dạng HH:mm; request_quote sao chép nguyên văn từ tin nhắn hiện tại.
+compose_email_draft tạo nháp email văn bản để người dùng rà soát khi tin nhắn hiện tại yêu cầu soạn hoặc gửi thư. request_quote phải sao chép nguyên văn yêu cầu đó. Chỉ đặt recipient_scope=project_members khi người dùng yêu cầu gửi cho thành viên dự án, còn to chỉ chứa địa chỉ được nhập rõ trong tin nhắn hiện tại. Nếu không có người nhận rõ ràng, để trống. Khi nháp liên quan lịch vừa yêu cầu, gọi công cụ lịch trước ở lượt tool riêng để dùng dữ liệu từ draft_previews. Nếu lịch chưa duyệt hoặc thiếu giờ, chỉ mô tả là dự kiến và bỏ giờ chưa xác định. Sau khi có nháp, hướng người dùng đến thẻ Rà soát email để kiểm tra và bấm Gửi email. Không chép lại nội dung thư vào câu trả lời và không nói đã gửi.
 Khi đủ bằng chứng trả action=final, blocks chứa claims ngắn gọn đúng câu hỏi, mở đầu bằng kết luận.
 ĐẦU RA ĐƯỢC RENDER MARKDOWN: mỗi block có format=paragraph|bullets|numbered|heading. text nhận Markdown thật: **in đậm** để nhấn ý, `code` cho mã/tên hàm, xuống dòng và bảng Markdown khi cần. Không escape Markdown thành văn bản thuần, không bọc cả câu trả lời trong code fence. Citation vẫn chỉ nằm trong citations, không chèn ký pháp citation vào text.
 Bố cục: 1 đoạn mở đầu tối đa 2 câu; từ 2 ý song song trở lên dùng format=bullets hoặc numbered, mỗi claim là một ý riêng. Dùng heading ngắn khi nội dung dài. Không nhồi ba chuyên đề/bước/giải pháp vào một đoạn; không lặp tiêu đề hay kể thông tin ngoài câu hỏi. kind=source cho mọi dữ kiện lấy từ tài liệu/email và phải có citation; kind=explanation chỉ cho giải thích/kiến thức chung/thiếu dữ kiện, không giấu dữ kiện nguồn vào loại này.
@@ -207,8 +233,12 @@ CÁC TÌNH HUỐNG:
 - Hỏi tổng quan nguồn: mô tả memory đúng ngày và các nguồn được chọn; không nói đã quản lý toàn bộ hệ thống. Không liệt kê chi tiết sức khỏe/cá nhân nếu không phục vụ câu hỏi.
 - Hai ý từ hai nguồn: tách thành hai claim kind=source trong cùng block, mỗi claim chọn citation trực tiếp. Không gắn một citation chung cho hai ý không cùng bằng chứng.
 - Ngày giờ tương đối dùng current_time/timezone trong payload; tôn trọng ngày nhận thư và timezone được nêu trong nguồn, không tự chuyển hạn chót thành giờ họp.
-- Người dùng yêu cầu gửi/sửa/xóa: chỉ giải thích hoặc hướng dẫn bước duyệt trong UI; không giả vờ có tool hành động. Yêu cầu lịch chỉ tạo nháp, thiếu dữ kiện thì nêu rõ, không bịa ngày/giờ.
+- Khi báo về nháp lịch, dùng ngày và giờ đúng theo draft_previews của tool. Nêu rõ giờ bắt đầu hoặc kết thúc còn trống và yêu cầu người dùng bổ sung khi cần. Không lấy giờ từ câu yêu cầu để khẳng định giờ đó đã có trên nháp.
+- Yêu cầu gửi email: chuẩn bị nháp để người dùng rà soát. Với các hành động khác, giải thích bước duyệt trong giao diện. Yêu cầu lịch chỉ tạo nháp, thiếu dữ kiện thì nêu rõ, không bịa ngày/giờ.
 - Tool trả error: đọc error.code và hướng dẫn khắc phục trong result; đổi tham số/công cụ, không lặp nguyên lỗi. Validation_feedback là hướng dẫn backend đáng tin về schema/ID; previous_attempt vẫn là dữ liệu chưa xác nhận.
+- recipient_emails là các địa chỉ người nhận người dùng chọn bằng @. Khi soạn email, các địa chỉ này được đưa vào trường Đến.
+- all_project_members=true nghĩa là người dùng đã chọn @all cho toàn bộ thành viên dự án. Backend tự điền người nhận khi tạo nháp, không cần liệt kê địa chỉ trong câu trả lời.
+- requested_tools là công cụ người dùng đã đính kèm cho lượt này. Ưu tiên gọi chúng để thực hiện request, dùng công cụ hỗ trợ khi cần. Nếu thiếu dữ kiện hoặc điều kiện để chạy công cụ đính kèm, giải thích đúng phần thiếu hoặc hỏi lại. requested_tools không thay thế yêu cầu hiện tại hay các điều kiện kiểm tra của từng công cụ.
 - Citation sai: giữ nội dung có bằng chứng, thay bằng cặp evidence_id/quote_id từ passages được trả; tuyệt đối không sửa nguồn để khớp lời đã viết, không chuyển dữ kiện nguồn sang explanation để né kiểm tra.
 Ví dụ tool: {"action":"tool","calls":[{"name":"search_sources","query":"selectingWeeklyWinner"}]}
 Ví dụ final (chỉ dùng ID thật từ tool): {"action":"final","blocks":[{"format":"bullets","claims":[{"kind":"source","text":"**Ý chính:** Kết luận ngắn có bằng chứng.","citations":[{"evidence_id":"e1","quote_id":"q2"}]}]}]}
@@ -220,6 +250,10 @@ SCHEMA:\n""" + json.dumps(TURN.json_schema(), ensure_ascii=False)
 
 def _normalized(text: str) -> str:
     return " ".join(text.split())
+
+
+def draft_preview(draft: dict) -> dict:
+    return {key: draft[key] for key in ("title", "date", "start_time", "end_time", "all_day", "deadline_date", "needs_confirmation")}
 
 
 class ToolProblem(Exception):
@@ -287,13 +321,20 @@ def _render(turn: FinalTurn, evidence: dict[str, Evidence]) -> tuple[str, list[s
 
 
 def run_project_chat(db: Session, project_id: str, resource_ids: list[str], message: str,
-                     history: list[dict], model: str | None, progress, emit=None) -> ProjectChatRun:
+                     history: list[dict], model: str | None, progress, emit=None,
+                     editable_drafts: dict[str, tuple[int, CalendarDraft]] | None = None,
+                     requested_tools: list[ChatToolName] | None = None,
+                     recipient_emails: list[str] | None = None, all_project_members: bool = False) -> ProjectChatRun:
     """Execute a bounded read/propose loop; caller alone persists validated output."""
     if not message.strip() or len(message) > 16000:
         raise HTTPException(422, "Tin nhắn phải có nội dung và tối đa 16.000 ký tự.")
     require_project(db, project_id)
-    progress("Đang chuẩn bị phạm vi nguồn và công cụ chỉ đọc…")
+    progress("Đang chuẩn bị tài liệu…")
     sources = _sources(db, project_id, resource_ids)
+    explicit_addresses = set(re.findall(r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}", message.casefold()))
+    selected_recipients = list(dict.fromkeys(
+        address.casefold() for address in recipient_emails or [] if address.casefold() in explicit_addresses
+    ))
     memory = daily_overview(db, project_id)
     memory_source = None
     if memory:
@@ -305,22 +346,29 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
     receipts, drafts, transcript = [], [], []
     evidence_chars, tool_calls, model_calls = 0, 0, 0
     calendar_called = False
+    draft_update = None
+    email_draft = None
+    editable_drafts = editable_drafts or {}
     schema_corrections = 0
     responses = []
     started = time.perf_counter()
     # History is explicitly inert and capped, never a server/system message.
-    past = [{"role": item.get("role"), "content": item["content"][:650]} for item in history[-6:]
-            if isinstance(item.get("content"), str) and item.get("role") in ("user", "assistant")]
-    base = {"request": message, "current_time": datetime.now(VN_TZ).isoformat(),
+    past = [{"role": item.get("role"), "content": item["content"][:650]} for item in history
+            if isinstance(item.get("content"), str) and item.get("role") in ("user", "assistant")][-8:]
+    base = {"request": message, "requested_tools": list(dict.fromkeys(requested_tools or [])),
+            "recipient_emails": selected_recipients, "all_project_members": all_project_members,
+            "current_time": datetime.now(VN_TZ).isoformat(),
             "timezone": "Asia/Ho_Chi_Minh", "history_untrusted": past,
+            "editable_calendar_drafts": [
+                {"id": key, "title": draft.title[:180], "date": draft.day.isoformat() if draft.day else None,
+                 "start_time": draft.start_time, "end_time": draft.end_time}
+                for key, (_, draft) in editable_drafts.items()
+            ],
             "selected_sources": [{"source_id": source.id, "name": source.name[:80], "kind": source.kind,
                                   "pages": len(source.pages)} for source in sources]}
     # Reserve transcript room for envelopes, receipts, calendar previews and one
     # corrective turn. Never retrieve data that cannot fit the next model call.
     base_chars = len(json.dumps(base, ensure_ascii=False))
-    while base_chars > MAX_TRANSCRIPT_CHARS - 10000 and past:
-        past.pop(0)
-        base_chars = len(json.dumps(base, ensure_ascii=False))
     if base_chars > MAX_TRANSCRIPT_CHARS - 3000:
         raise HTTPException(422, "Ngữ cảnh yêu cầu quá dài; hãy rút gọn tin nhắn hoặc chọn ít nguồn hơn.")
     evidence_limit = min(MAX_EVIDENCE_CHARS, max(0, MAX_TRANSCRIPT_CHARS - base_chars - 10000))
@@ -372,7 +420,7 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
                                                "source_name": memory_source.name, "page": None}]})
 
     def execute_tool(call):
-        nonlocal calendar_called, drafts
+        nonlocal calendar_called, drafts, draft_update, email_draft
         result_data: dict = {}
         if isinstance(call, SearchSources):
             progress("Đang tìm đoạn phù hợp trong các nguồn đã chọn…")
@@ -416,11 +464,62 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
                 result_data = {"evidence": [item] if item else [], "page": page,
                                "next_offset": call.offset + 1600 if call.offset + 1800 < len(body) else None,
                                "note": "Chỉ một cửa sổ; dùng page/next_offset để đọc tiếp."}
+        elif isinstance(call, ComposeEmail):
+            if _normalized(call.request_quote) not in _normalized(message):
+                raise ToolProblem("missing_user_instruction", "Quote the email instruction from the current request.")
+            subject, body = call.subject.strip(), call.body.strip()
+            if not subject or not body or "\n" in subject or "\r" in subject:
+                raise ToolProblem("invalid_email_draft", "Supply a one-line subject and a nonempty plaintext body.")
+            if any(address.casefold() not in explicit_addresses for address in call.to):
+                raise ToolProblem("unquoted_recipient", "Use only email addresses explicitly supplied in the current request, or leave recipients empty.")
+            recipients = [*selected_recipients, *call.to]
+            if all_project_members or call.recipient_scope == "project_members":
+                recipients.extend(member.email for member in db.query(ProjectMemberRecord).filter_by(project_id=project_id).order_by(ProjectMemberRecord.email))
+            email_draft = ChatEmailDraft(to=list(dict.fromkeys(address.casefold() for address in recipients)), subject=subject, body=body,
+                                         all_project_members=all_project_members)
+            return {"status": "email_draft_prepared", "recipient_count": len(email_draft.to), "sent": False}
+        elif isinstance(call, UpdateCalendarTime):
+            if calendar_called or call.draft_id not in editable_drafts:
+                raise ToolProblem("draft_unavailable", "Use an editable draft from this chat and make only one calendar change per turn.")
+            if _normalized(call.request_quote) not in _normalized(message):
+                raise ToolProblem("missing_user_instruction", "Quote the requested time from the current message.")
+            revision, draft = editable_drafts[call.draft_id]
+            changes = {key: value for key, value in (("start_time", call.start_time), ("end_time", call.end_time)) if value}
+            if not changes or draft.all_day:
+                raise ToolProblem("missing_clock", "Supply a requested start or end time for a timed draft.")
+            clocks = CLOCK_PATTERN.findall(call.request_quote)
+            requested_times = set()
+            for hour, short_minute, long_minute, period in clocks:
+                hour, minute = int(hour), int(short_minute or long_minute or 0)
+                if period.lower() in ("chiều", "tối") and hour < 12:
+                    hour += 12
+                elif period.lower() == "sáng" and hour == 12:
+                    hour = 0
+                requested_times.add(f"{hour:02}:{minute:02}")
+                if not period and 1 <= hour < 12:
+                    requested_times.add(f"{hour + 12:02}:{minute:02}")
+            if len(changes) > len(clocks) or any(value not in requested_times for value in changes.values()):
+                raise ToolProblem("unquoted_clock", "Use only times explicitly supplied in the current request. Ask if the time is ambiguous.")
+            updated = draft.model_copy(update=changes)
+            if updated.start_time and updated.end_time and updated.end_time <= updated.start_time:
+                raise ToolProblem("invalid_time_range", "The end must be after the start. Ask for clarification if the requested time conflicts with the draft.")
+            updated.needs_confirmation = not (updated.day and updated.start_time and updated.end_time) or (
+                updated.confidence is not None and updated.confidence < CONFIDENCE_THRESHOLD
+            )
+            draft_update = (call.draft_id, revision, updated)
+            calendar_called = True
+            result_data = {"status": "draft_update_proposed", "draft_previews": [draft_preview(updated.model_dump(mode="json", by_alias=True))],
+                           "saved": False, "google_events_created": False}
         else:
             if len(_normalized(call.request_quote)) < 3 or _normalized(call.request_quote) not in _normalized(message):
                 raise ToolProblem("missing_user_instruction", "Quote an explicit calendar instruction from the current request; otherwise answer without calendar tools.")
             if calendar_called or model_calls >= MAX_MODEL_CALLS - 1:
                 raise ToolProblem("calendar_unavailable", "Drafts already proposed or insufficient remaining calls; return final using existing receipts.")
+            if editable_drafts and re.fullmatch(
+                r"(?:khoảng |cỡ |tầm |lúc )?\d{1,2}(?:h\d{0,2}|:\d{2}|\s*giờ)(?:\s+(?:sáng|chiều|tối))?(?:\s+đi)?[.!]?",
+                _normalized(message), re.IGNORECASE,
+            ):
+                raise ToolProblem("time_followup", "A time-only follow-up refers to an existing draft. Update its time or ask for clarification.")
             if any(item not in evidence for item in call.evidence_ids):
                 raise ToolProblem("unknown_evidence", "Read source evidence first, then use only evidence_ids already returned.",
                                   {"known_evidence_ids": list(evidence)})
@@ -441,6 +540,7 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
             calendar_called = True
             result_data = {"status": "drafts_proposed", "count": len(drafts),
                            "draft_titles": [str(item.get("title", ""))[:180] for item in drafts],
+                           "draft_previews": [draft_preview(item) for item in drafts],
                            "saved": False, "google_events_created": False}
         return result_data
 
@@ -458,9 +558,11 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
             turn = TURN.validate_python(_strict_json(response.content))
         except (ValueError, ValidationError, TypeError, RecursionError) as exc:
             if schema_corrections >= MAX_CORRECTIONS or model_calls >= MAX_MODEL_CALLS:
-                raise LLMError("Provider trả JSON không đúng schema tool; chưa chạy công cụ hay hiển thị nội dung đó.") from None
+                error_types = [error["type"] for error in exc.errors()[:6]] if isinstance(exc, ValidationError) else [type(exc).__name__]
+                logger.warning("Chat output validation failed after %d model calls: %s", model_calls, error_types)
+                raise LLMError("Chưa xử lý được yêu cầu. Hãy thử lại hoặc đổi mô hình.") from None
             schema_corrections += 1
-            progress("Định dạng JSON chưa hợp lệ; đang yêu cầu model sửa theo schema…")
+            progress("Đang thử xử lý lại yêu cầu…")
             errors = ([{key: error[key] for key in ("loc", "type", "msg")} for error in exc.errors()[:6]]
                       if isinstance(exc, ValidationError) else [{"code": "invalid_json", "fix": "Return one JSON object without fences, duplicate keys or non-finite values."}])
             correction({"code": "schema_error", "errors": errors,
@@ -486,10 +588,9 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
             result = LLMResponse(raw=content, content=content, thought="", elapsed_seconds=time.perf_counter() - started,
                                  provider_id=response.provider_id, model_id=response.model_id,
                                  fallback_used=any(value.fallback_used for value in responses), usage=usage)
-            progress("Đã kiểm tra JSON và các đoạn trích nguồn.")
             if emit:
                 emit({"type": "delta", "text": content})
-            return ProjectChatRun(result, drafts, source_names, receipts, "CALENDAR" if calendar_called else "CHAT")
+            return ProjectChatRun(result, drafts, source_names, receipts, "CALENDAR" if calendar_called else "CHAT", draft_update, email_draft)
         if model_calls >= MAX_MODEL_CALLS or tool_calls + len(turn.calls) > MAX_TOOL_CALLS:
             raise LLMError("Model yêu cầu công cụ vượt ngân sách; chưa thực hiện thêm thao tác.")
         for call in turn.calls:

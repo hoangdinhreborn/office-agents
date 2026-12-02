@@ -153,8 +153,8 @@ def retry_email_analysis(db: Session, record: EmailProcessedRecord):
     except Exception as exc:
         db.rollback()
         record.status = "error"
-        detail = str(exc) if isinstance(exc, LLMError) else "Kiểm tra PDF/OCR và provider."
-        record.error_message = f"Phân tích lại thất bại. {detail} Nội dung đã lưu được giữ nguyên. Chưa gửi thư hoặc tạo lịch."
+        detail = str(exc) if isinstance(exc, LLMError) else "Hãy thử lại."
+        record.error_message = f"Chưa phân tích lại được email. {detail}"
         db.commit()
         raise RuntimeError(record.error_message) from None
     return email_payload(record)

@@ -608,6 +608,7 @@ class GmailService:
         is_html: bool = False,
         attachments: Optional[List[EmailAttachment]] = None,
         headers: Optional[Dict[str, str]] = None,
+        body_html: Optional[str] = None,
     ) -> MimeEmailMessage:
         to_list = _validate_addresses(to, "to", required=True)
         cc_list = _validate_addresses(cc, "cc")
@@ -628,6 +629,8 @@ class GmailService:
             msg.add_alternative(body or "", subtype="html")
         else:
             msg.set_content(body or "")
+            if body_html:
+                msg.add_alternative(body_html, subtype="html")
         for name, value in (headers or {}).items():
             if name not in {"From", "Message-ID", "In-Reply-To", "References"} or "\r" in value or "\n" in value:
                 raise ValueError("Header email không hợp lệ.")

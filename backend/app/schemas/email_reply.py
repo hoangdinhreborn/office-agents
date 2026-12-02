@@ -60,6 +60,7 @@ class ReplySendRequest(ReplyRecipients):
     request_id: UUID
     subject: str = Field(min_length=1, max_length=500, pattern=r"^[^\r\n]+$")
     body: str = Field(min_length=1, max_length=50000)
+    body_html: str | None = Field(default=None, max_length=200000)
     resource_ids: list[str] = Field(default_factory=list, max_length=20)
     links: list[ReplyLink] = Field(default_factory=list, max_length=20)
     save_new_emails_to_project: bool = False

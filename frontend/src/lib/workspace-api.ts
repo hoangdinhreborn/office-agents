@@ -3,6 +3,7 @@ import type { ChatSession, MailboxLabel, DailyOverview, Project, ProjectConfig, 
 
 import { apiRequest as request, jsonRequest as json, projectPath as scoped } from './api-client';
 import { calendarDraftItemSchema, emptySchedule, toCalendarDraftItem } from './calendar-api';
+import { chatEmailDraftSchema } from './chat-stream';
 export { projectUrl, apiRequest, jsonRequest } from './api-client';
 import { projectUrl } from './api-client';
 
@@ -126,13 +127,14 @@ export const updateMailUrgency = (projectId: string, resourceId: string, urgency
 export const retryEmailAnalysis = (projectId: string, resourceId: string) =>
   request(scoped(`/api/emails/processed/${encodeURIComponent(resourceId)}/retry`, projectId), { method: 'POST' });
 const sessionSchema = z.object({ id: z.string(), project_id: z.string().nullable(), title: z.string(), updated_at: z.string() });
-const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
+const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), email_draft: chatEmailDraftSchema.nullish(), inline_references: z.array(z.string()).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
 export async function loadSession(projectId: string, sessionId: string): Promise<ChatSession> {
   const data = detailSchema.parse(await request(scoped(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, projectId)));
   return { id: data.session.id, projectId, title: data.session.title, updatedAt: data.session.updated_at,
     messages: data.messages.map((m) => ({ id: m.id, role: m.role === 'user' ? 'user' : 'agent',
       content: m.content, reasoning: m.thinking_process, timestamp: m.created_at, modelId: m.model_id || undefined,
       providerId: m.provider_id || undefined, fallbackUsed: m.fallback_used, calendarDrafts: m.calendar_drafts.map(toCalendarDraftItem),
+      emailDraft: m.email_draft ?? undefined, inlineReferences: m.inline_references,
       referencedSourceNames: m.referenced_source_names, processingSteps: m.processing_steps, reasoningDurationSec: m.duration_seconds ?? undefined })) };
 }
 export async function loadSessions(projectId: string): Promise<ChatSession[]> {

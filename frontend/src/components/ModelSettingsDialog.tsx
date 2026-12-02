@@ -349,7 +349,7 @@ export function ModelSettingsDialog({ open, onClose }: ModelSettingsDialogProps)
     try {
       const result = await fetchModelsFromProvider(provider);
       setProviderConnectionStatus(provider.id, 'connected');
-      addToast('info', `Đã đọc ${result.models.length} model từ ${provider.displayName}; chưa gọi inference.`);
+      addToast('info', `Đã kết nối với ${provider.displayName} và tải ${result.models.length} mô hình.`);
     } catch (error) {
       setProviderConnectionStatus(provider.id, 'error');
       addToast('warning', error instanceof Error ? error.message : 'Không kết nối được provider.');

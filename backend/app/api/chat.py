@@ -1,23 +1,30 @@
 from datetime import datetime
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 import uuid
 import time
 from queue import Empty, Queue
 from threading import Event, Thread
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import ValidationError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as MultipartUpload
 
 from app.services.projects import owned_query, project_scope, require_project
 from app.services.chat_runtime import run_project_chat
-from app.services.calendar_workflow import add_drafts, draft_payload
+from app.services.calendar_workflow import ACTIVE, add_drafts, draft_payload, update_draft
+from app.services.email_reply import chat_email_view, check_chat_email, read_mail_uploads, send_chat_email
+from app.schemas.calendar import CalendarDraft
 from app.config import settings
 from app.database.database import get_db, SessionLocal
 from app.database.models import (
     CalendarDraftRecord,
+    CalendarRecord,
     ChatMessageRecord,
     ChatSessionRecord,
     DocumentRecord,
@@ -26,6 +33,8 @@ from app.database.models import (
 from app.llm.ollama import check_ollama_status
 from app.services.llm_settings import LLMError, resolve_model
 from app.schemas.chat import (
+    ChatEmailDraftView,
+    ChatEmailSend,
     ChatMessageItem,
     ChatRequest,
     ChatResponse,
@@ -68,6 +77,9 @@ def _format_message_item(msg: ChatMessageRecord, db: Session) -> ChatMessageItem
     source_names = metadata.get("source_names", [])
     source_names = [name for name in source_names if isinstance(name, str)] if isinstance(source_names, list) else []
     drafts = db.query(CalendarDraftRecord).filter(CalendarDraftRecord.id.in_(draft_ids), CalendarDraftRecord.session_id == msg.session_id).all() if draft_ids else []
+    email_draft = metadata.get("email_draft")
+    inline_references = metadata.get("inline_references", [])
+    session = db.get(ChatSessionRecord, msg.session_id) if isinstance(email_draft, dict) else None
     return ChatMessageItem(
         id=msg.id,
         session_id=msg.session_id,
@@ -79,10 +91,37 @@ def _format_message_item(msg: ChatMessageRecord, db: Session) -> ChatMessageItem
         processing_steps=metadata.get("processing_steps", []),
         duration_seconds=metadata.get("duration_seconds"),
         calendar_drafts=[draft_payload(db, item) for item in drafts],
+        email_draft=chat_email_view(db, msg.id, session.project_id or "legacy", email_draft) if session else None,
+        inline_references=[value for value in inline_references if isinstance(value, str)] if isinstance(inline_references, list) else [],
         referenced_source_names=source_names,
         agents_invoked=agents,
         created_at=msg.created_at.isoformat() if msg.created_at else "",
     )
+
+
+@router.post("/email-drafts/{message_id}/send", response_model=ChatEmailDraftView)
+async def send_reviewed_email(message_id: uuid.UUID, request: Request,
+                              project_id: str = Depends(project_scope), db: Session = Depends(get_db)):
+    def reviewed(payload: str | bytes) -> ChatEmailSend:
+        try:
+            return ChatEmailSend.model_validate_json(payload)
+        except ValidationError as exc:
+            raise HTTPException(422, "Kiểm tra người nhận, tiêu đề và nội dung email trước khi gửi.") from exc
+
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        async with request.form(max_files=20, max_fields=1, max_part_size=550000) as form:
+            payload = form.get("payload")
+            files = form.getlist("files")
+            if not isinstance(payload, str) or any(not isinstance(file, MultipartUpload) for file in files):
+                raise HTTPException(422, "Thông tin email hoặc tệp đính kèm không hợp lệ.")
+            attachments = await read_mail_uploads(files)
+            return await run_in_threadpool(send_chat_email, db, project_id, str(message_id), reviewed(payload), attachments)
+    return await run_in_threadpool(send_chat_email, db, project_id, str(message_id), reviewed(await request.body()))
+
+
+@router.post("/email-drafts/{message_id}/check", response_model=ChatEmailDraftView)
+def check_reviewed_email(message_id: uuid.UUID, project_id: str = Depends(project_scope), db: Session = Depends(get_db)):
+    return check_chat_email(db, project_id, str(message_id))
 
 
 def _load_session_history(db: Session, session_id: str, limit: int = 12) -> List[Dict[str, str]]:
@@ -278,10 +317,25 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         if emit:
             emit({"type": "status", "text": text})
     history = _load_session_history(db, session.id) if session else []
+    editable_drafts = {}
+    if session:
+        active_events = db.query(CalendarRecord.draft_id).filter(CalendarRecord.draft_id.is_not(None), CalendarRecord.status.in_(ACTIVE))
+        recent_drafts = owned_query(db, CalendarDraftRecord, project_id).filter(
+            CalendarDraftRecord.session_id == session.id,
+            CalendarDraftRecord.approved_event_id.is_(None),
+            ~CalendarDraftRecord.id.in_(active_events),
+        ).order_by(CalendarDraftRecord.created_at.desc(), CalendarDraftRecord.id.desc()).limit(8).all()
+        for draft in recent_drafts:
+            try:
+                editable_drafts[draft.id] = (draft.revision, CalendarDraft.model_validate_json(draft.draft_json))
+            except ValueError:
+                logger.warning("Invalid saved calendar draft %s", draft.id)
     run = run_project_chat(
         db=db, project_id=project_id, resource_ids=request.resource_ids,
         message=request.message.strip(), history=history, model=request.model_id,
-        progress=progress, emit=emit,
+        progress=progress, emit=emit, editable_drafts=editable_drafts, requested_tools=request.tools,
+        recipient_emails=request.recipient_emails,
+        all_project_members=request.all_project_members and bool(re.search(r"(?<!\S)@all(?=\s|$)", request.message, re.IGNORECASE)),
     )
     result, source_names = run.result, run.source_names
     if not result.content.strip():
@@ -300,22 +354,37 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
     drafts = add_drafts(db, project_id, run.drafts,
                        request.resource_ids[0] if len(set(request.resource_ids)) == 1 else None,
                        session.id) if run.drafts else []
+    if run.draft_update:
+        draft_id, revision, updated = run.draft_update
+        draft = owned_query(db, CalendarDraftRecord, project_id).filter_by(id=draft_id, session_id=session.id).populate_existing().first()
+        if draft is None:
+            raise HTTPException(409, "Nháp lịch không còn trong phiên chat.")
+        update_draft(db, draft, updated, revision, commit=False)
+        drafts.append(draft)
+    assistant_message_id = str(uuid.uuid4())
+    inline_references = list(dict.fromkeys(
+        value for value in request.inline_references if 0 < len(value) <= 255 and value in request.message
+    ))
     db.add_all([
-        ChatMessageRecord(session_id=session.id, role="user", content=request.message.strip()),
-        ChatMessageRecord(session_id=session.id, role="ai", content=result.content, thinking_process=result.thought,
-                          agents_invoked_json=json.dumps(["PROJECT_CHAT_RUNTIME"] + (["CALENDAR_AGENT"] if run.drafts else [])),
+        ChatMessageRecord(session_id=session.id, role="user", content=request.message.strip(),
+                          metadata_json=json.dumps({"inline_references": inline_references}, ensure_ascii=False) if inline_references else None),
+        ChatMessageRecord(id=assistant_message_id, session_id=session.id, role="ai", content=result.content, thinking_process=result.thought,
+                          agents_invoked_json=json.dumps(["PROJECT_CHAT_RUNTIME"] + (["CALENDAR_AGENT"] if drafts else [])),
                           metadata_json=json.dumps({"provider_id": result.provider_id, "model_id": result.model_id,
                                                     "fallback_used": result.fallback_used, "usage": result.usage,
                                                     "processing_steps": completed_steps, "duration_seconds": round(time.perf_counter() - started, 1),
                                                     "calendar_draft_ids": [draft.id for draft in drafts], "source_names": source_names,
+                                                    "email_draft": run.email_draft.model_dump() if run.email_draft else None,
                                                     "runtime_version": "json-tools-v2", "selected_resource_ids": list(dict.fromkeys(request.resource_ids)),
-                                                    "tool_receipts": run.receipts})),
+                                                    "recipient_emails": list(dict.fromkeys(request.recipient_emails)),
+                                                    "requested_tools": list(dict.fromkeys(request.tools)), "tool_receipts": run.receipts})),
     ])
     session.updated_at = datetime.utcnow()
     db.commit()
-    return ChatResponse(response=result.content, intent=run.intent, agents_invoked=["PROJECT_CHAT_RUNTIME"] + (["CALENDAR_AGENT"] if run.drafts else []), thinking_process=result.thought, session_id=session.id,
+    return ChatResponse(response=result.content, intent=run.intent, agents_invoked=["PROJECT_CHAT_RUNTIME"] + (["CALENDAR_AGENT"] if drafts else []), thinking_process=result.thought, session_id=session.id,
                         referenced_source_names=source_names,
                         calendar_data={"drafts": [draft_payload(db, draft) for draft in drafts]} if drafts else None,
+                        email_draft=ChatEmailDraftView(id=assistant_message_id, **run.email_draft.model_dump()) if run.email_draft else None,
                         provider_id=result.provider_id, model_id=result.model_id, fallback_used=result.fallback_used,
                         processing_steps=completed_steps, duration_seconds=round(time.perf_counter() - started, 1))
 

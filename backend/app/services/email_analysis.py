@@ -73,7 +73,7 @@ def _structured_email_output(schema, *, message, system_prompt, model):
             feedback = ", ".join(details)
         if attempt:
             logger.warning("Email model output failed validation after repair: %s", feedback)
-            raise LLMError(f"Model trả JSON sai schema sau một lượt sửa: {feedback}.")
+            raise LLMError("Kết quả từ mô hình chưa hợp lệ. Hãy thử lại hoặc đổi mô hình.")
         response = chat_with_llm(
             message=("JSON trước đó không hợp lệ tại: " + feedback
                      + ". Sửa các lỗi theo schema và trả lại toàn bộ JSON. Chỉ dùng dữ kiện từ nguồn ban đầu."),

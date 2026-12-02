@@ -72,7 +72,13 @@ export function ProjectDetailPage() {
   const [minLeftWidth, setMinLeftWidth] = useState(440);
   const [minRightWidth, setMinRightWidth] = useState(456);
   const [userRightWidth, setUserRightWidth] = useState<number | null>(null);
+  const [pdfWidthOverride, setPdfWidthOverride] = useState<{ viewer: typeof pdfViewer; width: number | null } | null>(null);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const pdfIsOpen = Boolean(activePdfForViewer && pdfViewer);
+  const resizeRightPane = useCallback((width: number | null) => {
+    if (pdfIsOpen) setPdfWidthOverride({ viewer: pdfViewer, width });
+    else setUserRightWidth(width);
+  }, [pdfIsOpen, pdfViewer]);
 
   const handleMeasureLeftMin = useCallback((w: number) => {
     setMinLeftWidth((prev) => (Math.abs(prev - w) > 2 ? w : prev));
@@ -103,12 +109,14 @@ export function ProjectDetailPage() {
     [containerWidth, minLeftWidth, minRightWidth]
   );
 
-  // Add breathing room on initial open; keep manual sizing and viewport bounds.
+  const expandedPdfWidth = 760;
   const effectiveRightWidth = useMemo(() => {
-    const base =
-      userRightWidth ?? ((activePdfForViewer ? Math.max(minRightWidth, 540) : minRightWidth) + 50);
+    const pdfWidth = pdfWidthOverride && pdfWidthOverride.viewer === pdfViewer ? pdfWidthOverride.width : null;
+    const base = pdfIsOpen
+      ? pdfWidth ?? expandedPdfWidth
+      : userRightWidth ?? (minRightWidth + 50);
     return clampRightWidth(base);
-  }, [userRightWidth, activePdfForViewer, minRightWidth, clampRightWidth]);
+  }, [pdfIsOpen, pdfViewer, pdfWidthOverride, userRightWidth, minRightWidth, clampRightWidth]);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -117,7 +125,7 @@ export function ProjectDetailPage() {
       const rect = splitContainerRef.current?.getBoundingClientRect();
       if (!rect) return;
       const desired = rect.right - e.clientX;
-      setUserRightWidth(clampRightWidth(desired));
+      resizeRightPane(clampRightWidth(desired));
     };
 
     const handlePointerUp = () => {
@@ -135,7 +143,7 @@ export function ProjectDetailPage() {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [isDraggingSplit, clampRightWidth]);
+  }, [isDraggingSplit, clampRightWidth, resizeRightPane]);
 
   const showRightPane = Boolean((activePdfForViewer && pdfViewer) || rightTabOpen);
   const isPdfWide =
@@ -143,12 +151,8 @@ export function ProjectDetailPage() {
     effectiveRightWidth >= Math.min(720, containerWidth - minLeftWidth - 20);
 
   const handleTogglePdfWide = useCallback(() => {
-    if (isPdfWide) {
-      setUserRightWidth(minRightWidth);
-    } else {
-      setUserRightWidth(clampRightWidth(760));
-    }
-  }, [isPdfWide, minRightWidth, clampRightWidth]);
+    resizeRightPane(isPdfWide ? minRightWidth : expandedPdfWidth);
+  }, [isPdfWide, minRightWidth, resizeRightPane]);
 
   const [configOpen, setConfigOpen] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -335,7 +339,7 @@ export function ProjectDetailPage() {
                 e.preventDefault();
                 setIsDraggingSplit(true);
               }}
-              onDoubleClick={() => setUserRightWidth(null)}
+              onDoubleClick={() => resizeRightPane(null)}
               className="group relative w-[9px] -mx-[4px] z-20 shrink-0 cursor-col-resize flex items-center justify-center select-none"
             >
               {/* Subtle resting hairline */}

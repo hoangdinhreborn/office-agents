@@ -92,6 +92,7 @@ Nhiệm vụ: trích xuất chính xác cuộc hẹn, lịch trình và HẠN CH
 QUY TẮC BẮT BUỘC:
 1. Trả duy nhất mảng JSON hợp lệ, không khối Markdown hoặc lời dẫn.
 2. Chỉ trích xuất thời gian có trong nguồn. Thiếu giờ thì giữ ngày dạng YYYY-MM-DD, thiếu ngày thì null. Không tự bịa giờ kết thúc hoặc thời lượng. Khi nguồn có giờ, dùng ISO 8601 hoặc giữ chuỗi biểu đạt để parse thêm.
+   Nếu yêu cầu ghi rõ giờ bắt đầu nhưng thiếu giờ kết thúc, vẫn giữ ngày và giờ trong start, đặt end=null. Ví dụ thứ Bảy đã xác định là 05/12/2026 và nguồn nói “20 giờ tối thứ 7”: start="2026-12-05T20:00:00+07:00", end=null.
 3. Tôn trọng múi giờ trong nguồn. Giờ UTC/GMT/Z phải giữ offset/Z khi xuất ISO; chỉ mặc định Asia/Ho_Chi_Minh nếu nguồn không nêu múi giờ. Tuyệt đối không gắn +07:00 lên một giờ UTC mà chưa đổi giờ và ngày.
 4. Điểm tin cậy (confidence) từ 0.0 đến 1.0:
    - 0.8 - 1.0: Thời gian cụ thể, rõ ngày giờ (ví dụ: "15h30 ngày mai", "20/10 lúc 14:00").
