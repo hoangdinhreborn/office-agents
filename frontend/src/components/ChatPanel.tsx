@@ -539,7 +539,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                   )}
 
                   {/* markdown-view with clickable low-saturation primary inline citations (accent on hover) */}
-                  <div className="w-full text-justify">
+                  <div className="w-full text-left">
                     <CitationMarkdown
                       content={msg.content}
                       project={project}
