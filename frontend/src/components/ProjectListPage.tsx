@@ -27,6 +27,8 @@ const SORT_OPTIONS: { value: SortMode; label: string }[] = [
 
 export function ProjectListPage() {
   const projects = useWorkspaceStore((s) => s.projects);
+  const workspaceLoaded = useWorkspaceStore((s) => s.workspaceLoaded);
+  const workspaceError = useWorkspaceStore((s) => s.workspaceError);
   const projectSearch = useWorkspaceStore((s) => s.projectSearch);
   const projectSort = useWorkspaceStore((s) => s.projectSort);
   const setProjectSearch = useWorkspaceStore((s) => s.setProjectSearch);
@@ -194,8 +196,13 @@ export function ProjectListPage() {
       <div className="h-px w-full bg-[var(--divider)] shrink-0" />
 
       {/* project-page.content: scroll enable, 5-column grid */}
-      <main className="flex-1 min-h-0 scroll-area p-6">
-        {visibleProjects.length === 0 ? (
+      <main aria-busy={!workspaceLoaded && !workspaceError} className="flex-1 min-h-0 scroll-area p-6">
+        {!workspaceLoaded ? (!workspaceError && <div aria-label="Đang tải dự án" className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          {[0, 1, 2].map((key) => <div key={key} aria-hidden="true" className="flex min-h-[156px] flex-col justify-between p-4">
+            <div className="flex justify-between"><span className="skeleton-block size-9" /><span className="skeleton-block size-8" /></div>
+            <div className="space-y-2"><span className="skeleton-block block h-5 w-3/4" /><span className="skeleton-block block h-4 w-1/2" /></div>
+          </div>)}
+        </div>) : visibleProjects.length === 0 ? (
           <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center gap-3 max-w-[420px] mx-auto">
             <h2 className="text-[20px] leading-[24px] font-semibold text-[var(--text)]">
               {projectSearch ? 'Không tìm thấy dự án phù hợp' : 'Chưa có dự án nào'}

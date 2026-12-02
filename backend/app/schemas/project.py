@@ -1,4 +1,6 @@
+import re
 from typing import Literal
+import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -26,6 +28,50 @@ class ProjectMemberInput(BaseModel):
         return self
 
 
+class InboxRuleInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    sender_email: str | None = Field(None, max_length=255)
+    sender_domain: str | None = Field(None, max_length=253)
+    subject_contains: str | None = Field(None, max_length=180)
+
+    @field_validator("sender_email", "sender_domain", "subject_contains")
+    @classmethod
+    def normalize_condition(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return unicodedata.normalize("NFKC", value).strip().casefold() or None
+
+    @staticmethod
+    def normalized_domain(value: str) -> str:
+        try:
+            domain = value.encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise ValueError("Tên miền người gửi không hợp lệ.") from exc
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if len(domain) > 253 or not re.fullmatch(rf"{label}(?:\.{label})+", domain):
+            raise ValueError("Nhập tên miền chính xác, ví dụ example.com; không dùng @ hoặc ký tự đại diện.")
+        return domain
+
+    @model_validator(mode="after")
+    def validate_conditions(self):
+        if self.sender_email and self.sender_domain:
+            raise ValueError("Chỉ chọn địa chỉ hoặc tên miền người gửi trong một quy tắc.")
+        if self.sender_email:
+            if not re.fullmatch(r'[^@\s<>"*]+@[^@\s<>"*]+', self.sender_email):
+                raise ValueError("Nhập địa chỉ người gửi chính xác, không dùng ký tự đại diện.")
+            local, domain = self.sender_email.split("@")
+            self.sender_email = local + "@" + self.normalized_domain(domain)
+            if len(self.sender_email) > 255:
+                raise ValueError("Địa chỉ người gửi quá dài.")
+        if self.sender_domain:
+            self.sender_domain = self.normalized_domain(self.sender_domain)
+        if not any((self.sender_email, self.sender_domain, self.subject_contains)):
+            raise ValueError("Quy tắc Inbox cần ít nhất một điều kiện.")
+        if self.subject_contains and len(self.subject_contains) > 180:
+            raise ValueError("Cụm từ tiêu đề quá dài.")
+        return self
+
+
 class ProjectConfigInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     mail_label_id: str | None = Field(None, min_length=1, max_length=255)
@@ -33,6 +79,7 @@ class ProjectConfigInput(BaseModel):
     mail_sync_interval_minutes: int = Field(60, ge=30, le=720)
     default_reminder_minutes: Literal[10, 15, 30, 60] = 30
     collect_rl_feedback: bool = True
+    inbox_rules: list[InboxRuleInput] = Field(default_factory=list, max_length=30)
 
     @model_validator(mode="after")
     def label_pair(self):

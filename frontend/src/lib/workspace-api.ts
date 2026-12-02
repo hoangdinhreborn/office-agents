@@ -3,13 +3,16 @@ import type { ChatSession, MailboxLabel, DailyOverview, Project, ProjectConfig, 
 
 import { apiRequest as request, jsonRequest as json, projectPath as scoped } from './api-client';
 import { calendarDraftItemSchema, emptySchedule, toCalendarDraftItem } from './calendar-api';
+import { chatEmailDraftSchema } from './chat-stream';
 export { projectUrl, apiRequest, jsonRequest } from './api-client';
 import { projectUrl } from './api-client';
 
 const labelSchema = z.object({ id: z.string(), name: z.string(), source: z.enum(['gmail', 'created']) });
+const inboxRuleSchema = z.object({ sender_email: z.string().nullable(), sender_domain: z.string().nullable(), subject_contains: z.string().nullable() });
 const configSchema = z.object({
   mail_label_id: z.string().nullable(), mail_label_name: z.string().nullable(),
   mail_sync_interval_minutes: z.number(), default_reminder_minutes: z.number(), collect_rl_feedback: z.boolean(),
+  inbox_rules: z.array(inboxRuleSchema).default([]),
 });
 const projectSchema = z.object({
   id: z.string(), title: z.string(), icon: z.enum(['briefcase', 'file-text', 'scale', 'building', 'users', 'calendar-event', 'chart-bar', 'folder', 'mail', 'receipt', 'clipboard-list', 'target', 'database', 'bulb', 'shield-check', 'rocket', 'book', 'calculator', 'presentation', 'world']),
@@ -21,12 +24,18 @@ const toProject = (data: unknown): Project => {
     imapFolder: p.config.mail_label_name || '', mailLabelId: p.config.mail_label_id || undefined,
     mailLabelName: p.config.mail_label_name || undefined, mailSyncIntervalMinutes: p.config.mail_sync_interval_minutes,
     defaultReminderMinutes: p.config.default_reminder_minutes, collectRlFeedback: p.config.collect_rl_feedback,
+    inboxRules: p.config.inbox_rules.map((rule) => ({ senderEmail: rule.sender_email, senderDomain: rule.sender_domain, subjectContains: rule.subject_contains })),
   } };
 };
 const configPayload = (config: ProjectConfig) => ({
   mail_label_id: config.mailLabelId || null, mail_label_name: config.mailLabelName || null,
   mail_sync_interval_minutes: config.mailSyncIntervalMinutes, default_reminder_minutes: config.defaultReminderMinutes,
   collect_rl_feedback: config.collectRlFeedback,
+  ...(config.inboxRules === undefined ? {} : { inbox_rules: config.inboxRules.map((rule) => ({
+    sender_email: rule.senderEmail?.trim() || null,
+    sender_domain: rule.senderDomain?.trim() || null,
+    subject_contains: rule.subjectContains?.trim() || null,
+  })) }),
 });
 const memberPayload = (members: ProjectMember[]) => members.map(({ email, role }) => ({ email, role }));
 
@@ -118,13 +127,14 @@ export const updateMailUrgency = (projectId: string, resourceId: string, urgency
 export const retryEmailAnalysis = (projectId: string, resourceId: string) =>
   request(scoped(`/api/emails/processed/${encodeURIComponent(resourceId)}/retry`, projectId), { method: 'POST' });
 const sessionSchema = z.object({ id: z.string(), project_id: z.string().nullable(), title: z.string(), updated_at: z.string() });
-const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
+const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), email_draft: chatEmailDraftSchema.nullish(), inline_references: z.array(z.string()).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
 export async function loadSession(projectId: string, sessionId: string): Promise<ChatSession> {
   const data = detailSchema.parse(await request(scoped(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, projectId)));
   return { id: data.session.id, projectId, title: data.session.title, updatedAt: data.session.updated_at,
     messages: data.messages.map((m) => ({ id: m.id, role: m.role === 'user' ? 'user' : 'agent',
       content: m.content, reasoning: m.thinking_process, timestamp: m.created_at, modelId: m.model_id || undefined,
       providerId: m.provider_id || undefined, fallbackUsed: m.fallback_used, calendarDrafts: m.calendar_drafts.map(toCalendarDraftItem),
+      emailDraft: m.email_draft ?? undefined, inlineReferences: m.inline_references,
       referencedSourceNames: m.referenced_source_names, processingSteps: m.processing_steps, reasoningDurationSec: m.duration_seconds ?? undefined })) };
 }
 export async function loadSessions(projectId: string): Promise<ChatSession[]> {

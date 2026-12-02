@@ -25,6 +25,14 @@ class EmailPoller:
         self.scheduler.add_job(self.poll_once, "interval", minutes=interval_minutes or 1,
                                id="email_poller_job", replace_existing=True, max_instances=1,
                                next_run_time=datetime.now())
+        # Inbox metadata/labels must not wait behind long AI/PDF analysis jobs.
+        self.scheduler.add_job(self.poll_inbox_once, "interval", minutes=1,
+                               id="gmail_inbox_poller_job", replace_existing=True, max_instances=1,
+                               coalesce=True, next_run_time=datetime.now())
+        # Keep slow local classification from delaying inbox discovery.
+        self.scheduler.add_job(self.poll_inbox_ai_once, "interval", minutes=1,
+                               id="gmail_inbox_ai_job", replace_existing=True, max_instances=1,
+                               coalesce=True)
         self.scheduler.start()
         self.is_running = True
 
@@ -32,6 +40,21 @@ class EmailPoller:
         if self.is_running:
             self.scheduler.shutdown(wait=False)
             self.is_running = False
+
+    def poll_inbox_once(self):
+        from app.services.inbox_routing import poll_inbox
+
+        try:
+            with SessionLocal() as db:
+                poll_inbox(db)
+        except Exception:
+            logger.warning("Gmail Inbox detection failed; durable work will be retried.")
+
+    def poll_inbox_ai_once(self):
+        from app.services.inbox_routing import poll_ai
+
+        with SessionLocal() as db:
+            poll_ai(db)
 
     def poll_once(self, project_id: Optional[str] = None) -> dict:
         with SessionLocal() as db:
@@ -44,7 +67,7 @@ class EmailPoller:
             for project in projects:
                 last = self._last_attempt.get(project.id)
                 interval = timedelta(minutes=max(1, project.mail_sync_interval_minutes))
-                if last and now - last < interval:
+                if last and now - last < interval and project.inbox_sync_requested_at is None:
                     continue
                 self._last_attempt[project.id] = now
                 try:

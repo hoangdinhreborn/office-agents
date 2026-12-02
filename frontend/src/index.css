@@ -30,6 +30,21 @@
 
 :root {
   color-scheme: light;
+  --ds-space-1: 4px;
+  --ds-space-2: 8px;
+  --ds-space-3: 12px;
+  --ds-radius-xs: 6px;
+  --ds-radius-sm: 8px;
+  --ds-radius-md: 10px;
+  --ds-radius-xl: 16px;
+  --ds-focus-width: 2px;
+  --ds-focus-offset: 2px;
+  --ds-skeleton-delay: 200ms;
+  --ds-skeleton-duration: 1400ms;
+  --ds-skeleton-base: rgba(0, 0, 0, 0.06);
+  --ds-skeleton-highlight: rgba(0, 0, 0, 0.12);
+  --ds-elevation-2: 0 2px 4px rgba(0, 0, 0, 0.07), 0 8px 20px rgba(0, 0, 0, 0.08);
+  --ds-elevation-3: 0 4px 8px rgba(0, 0, 0, 0.08), 0 16px 36px rgba(0, 0, 0, 0.12);
 
   /* Palette tokens from docs/design-token.json */
   --primary-100: #E8ECF4;
@@ -92,7 +107,7 @@
   --divider: #E2E7F0;
   --accent: #FCA311;
   --accent-hover: #E59109;
-  --accent-ink: #B86E00;
+  --accent-ink: #8A5100;
   --primary-btn-bg: #14213D;
   --primary-btn-hover: #1F325C;
   --primary-btn-fg: #FFFFFF;
@@ -105,8 +120,8 @@
   --destroy-fg: #AD2928;
   --destroy-fg-hover: #7A1616;
   --overlay-backdrop: rgba(20, 33, 61, 0.42);
-  --scrollbar-thumb: rgba(20, 33, 61, 0.22);
-  --scrollbar-thumb-hover: rgba(20, 33, 61, 0.38);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.22);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.38);
 
   /* shadcn/ui semantic variables (Light Mode) */
   --background: #FFFFFF;
@@ -140,9 +155,13 @@
 
 .dark {
   color-scheme: dark;
+  --ds-skeleton-base: rgba(255, 255, 255, 0.08);
+  --ds-skeleton-highlight: rgba(255, 255, 255, 0.15);
+  --ds-elevation-2: none;
+  --ds-elevation-3: none;
 
   /* Dark Mode semantic tokens grounded in docs/design-token.json */
-  --bg: #070E1F;
+  --bg: #0A0A0A;
   --surface-panel: #0E1830;
   --surface: #14213D;
   --surface-card: #14213D;
@@ -172,8 +191,8 @@
   --destroy-fg: #F5AFA9;
   --destroy-fg-hover: #FFE8E5;
   --overlay-backdrop: rgba(0, 0, 0, 0.65);
-  --scrollbar-thumb: rgba(168, 181, 206, 0.28);
-  --scrollbar-thumb-hover: rgba(168, 181, 206, 0.48);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.24);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.42);
 
   /* shadcn/ui semantic variables (Dark Mode) */
   --background: #0E1830;
@@ -290,8 +309,8 @@
 
   /* Focus ring strictly uses outline, never border (Rule 22) */
   *:focus-visible {
-    outline: 2px solid var(--accent-500);
-    outline-offset: 2px;
+    outline: var(--ds-focus-width) solid var(--accent-ink);
+    outline-offset: var(--ds-focus-offset);
   }
 }
 
@@ -306,11 +325,15 @@
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb);
+  background-color: transparent;
   border-radius: 9999px;
 }
 
-*::-webkit-scrollbar-thumb:hover {
+*:is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+*:is(:hover, :focus-within)::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
 
@@ -330,13 +353,33 @@
 
 .scroll-area {
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  scrollbar-gutter: stable;
 }
 
-@supports not selector(::-webkit-scrollbar) {
-  .scroll-area {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
-  }
+.scroll-area:is(:hover, :focus-within) {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.skeleton-block {
+  border-radius: var(--ds-radius-xs);
+  background-color: var(--ds-skeleton-base);
+  visibility: hidden;
+  animation: skeleton-reveal 0s var(--ds-skeleton-delay) step-end forwards,
+    skeleton-pulse var(--ds-skeleton-duration) var(--ds-skeleton-delay) ease-in-out infinite;
+}
+
+@keyframes skeleton-reveal {
+  to { visibility: visible; }
+}
+
+@keyframes skeleton-pulse {
+  50% { background-color: var(--ds-skeleton-highlight); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-block { animation: skeleton-reveal 0s var(--ds-skeleton-delay) step-end forwards; }
 }
 
 /* Markdown view typography adhering strictly to design-token.json light & dark hierarchy */
@@ -459,19 +502,11 @@
 
 /* Elevated Complexity (Rule 25): only outermost containers with >= 3 interactive children */
 .elevated-container {
-  box-shadow: 0 12px 32px rgba(20, 33, 61, 0.14), 0 2px 8px rgba(20, 33, 61, 0.08), 0 0 0 1px rgba(20, 33, 61, 0.07);
+  box-shadow: var(--ds-elevation-3);
 }
 
 .elevated-subtle {
-  box-shadow: 0 6px 20px rgba(20, 33, 61, 0.09), 0 0 0 1px rgba(20, 33, 61, 0.07);
-}
-
-.dark .elevated-container {
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
-}
-
-.dark .elevated-subtle {
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--ds-elevation-2);
 }
 
 /* Hide scrollbars cleanly for auto-growing chat composer textarea */

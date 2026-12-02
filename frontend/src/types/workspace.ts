@@ -239,8 +239,15 @@ export interface MailboxLabel {
   source: 'gmail' | 'created';
 }
 
+export interface InboxRule {
+  senderEmail: string | null;
+  senderDomain: string | null;
+  subjectContains: string | null;
+}
+
 export interface ProjectConfig {
   imapFolder: string;
+  inboxRules?: InboxRule[];
   mailLabelId?: string;
   mailLabelName?: string;
   mailSyncIntervalMinutes: number;
@@ -267,6 +274,28 @@ export interface Project {
   config: ProjectConfig;
 }
 
+export type ChatToolName = 'search_sources' | 'read_source' | 'propose_calendar_drafts' | 'update_calendar_draft_time' | 'compose_email_draft';
+
+export interface ChatAttachments {
+  recipientEmails?: string[];
+  resourceIds?: string[];
+  tools?: ChatToolName[];
+  allProjectMembers?: boolean;
+  inlineReferences?: string[];
+}
+
+export interface ChatEmailDraft {
+  id: string;
+  to: string[];
+  subject: string;
+  body: string;
+  body_html?: string | null;
+  all_project_members?: boolean;
+  files?: { id: string; name: string; size_bytes: number }[];
+  status: 'draft' | 'sending' | 'sent' | 'failed' | 'uncertain';
+  error: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'agent';
@@ -280,6 +309,8 @@ export interface ChatMessage {
   fallbackUsed?: boolean;
   feedback?: 'up' | 'down' | null;
   calendarDrafts?: CalendarDraftItem[];
+  emailDraft?: ChatEmailDraft;
+  inlineReferences?: string[];
   processingSteps?: string[];
   streamStatus?: 'streaming' | 'complete' | 'error';
   streamError?: string;

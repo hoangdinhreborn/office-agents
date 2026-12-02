@@ -89,6 +89,10 @@ Hệ thống cho phép quét nhãn Gmail, tự động đưa email vào thư m�
    - **Trung bình (Xanh dương)**: Công việc thường nhật, trao đổi tiến độ.
    - **Thấp (Xám)**: Email nộp bài tập định kỳ, thông báo chung, thư cảm ơn.
 5. **Soạn & Gửi Email Mới**: Hỗ trợ gửi email trực tiếp qua Gmail API v1 với xác thực an toàn OAuth 2.0.
+6. **Tự phân loại Inbox:** Mở chuông Inbox và bật **Theo dõi và phân loại Inbox** cho Gmail đang kết nối. App chỉ xét thư mới. Thiết lập quy tắc theo người gửi, tên miền chính xác hoặc cụm từ trong tiêu đề ở cấu hình dự án. Nếu có đúng một đích hợp lệ, app gắn nhãn rồi đưa thư ra khỏi Inbox, không xóa hay đánh dấu đã đọc.
+7. **Phân loại bằng AI cục bộ:** Có thể bật thêm tùy chọn này trong chuông để xử lý thư chưa có đích theo quy tắc. Ví dụ, “Tối nay đi uống bia nhé” có thể vào nhãn **Ăn chơi giải trí** nếu nhãn đã tồn tại. App chỉ gửi tiêu đề và đoạn trích cho model cục bộ đã chọn; nếu model không khả dụng hoặc không chắc, thư vẫn ở Inbox để bạn kiểm tra.
+8. **Tự chọn nhãn và mở thư:** Bấm **Xem thư và chọn nhãn** để đọc bản xem trước văn bản rồi tìm theo tên nhãn Gmail, kể cả nhãn chưa gắn dự án. Bấm **Gắn nhãn và lưu trữ** để xác nhận. **Mở trong Gmail** tìm thư theo mã thư, còn **Mở hộp thư Gmail** là đường dự phòng. Nếu không thấy thư, kiểm tra trình duyệt đang đăng nhập đúng tài khoản Gmail.
+9. **Thông báo thư mới:** Bật **Thông báo máy tính** và cấp quyền nếu muốn nhận thông báo khi app mở. Khi đóng app, thư mới vẫn xuất hiện trong chuông lần mở sau nếu backend và Gmail còn kết nối.
 
 ---
 

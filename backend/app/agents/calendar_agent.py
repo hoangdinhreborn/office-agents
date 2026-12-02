@@ -18,6 +18,7 @@ from app.llm.prompts import SYSTEM_CALENDAR_PROMPT
 logger = logging.getLogger(__name__)
 
 CONFIDENCE_THRESHOLD = 0.7
+CLOCK_PATTERN = re.compile(r"(\d{1,2})(?:(?:h|:)(\d{1,2})?|\s+giờ\b(?:\s+(\d{1,2})\s+phút\b)?)(?:\s*(sáng|chiều|tối))?", re.IGNORECASE)
 
 
 class CalendarEventSchema(BaseModel):
@@ -94,11 +95,11 @@ def parse_vietnamese_datetime(text: str, ref: Optional[datetime] = None) -> Opti
 
     # Extract time component: 15h30, 15:30, 9h sáng, 3h chiều, 14:00, 20h
     target_time: Optional[time] = None
-    time_match = re.search(r"(\d{1,2})(?:h|:)(\d{1,2})?(?:\s*(sáng|chiều|tối))?", s_lower)
+    time_match = CLOCK_PATTERN.search(s_lower)
     if time_match:
         hour = int(time_match.group(1))
-        minute = int(time_match.group(2) or 0)
-        period = time_match.group(3)
+        minute = int(time_match.group(2) or time_match.group(3) or 0)
+        period = time_match.group(4)
         if period == "chiều" and hour < 12:
             hour += 12
         elif period == "tối" and hour < 12:
@@ -213,14 +214,17 @@ def to_calendar_draft(item: CalendarEventSchema, ref: Optional[datetime] = None)
         deadline = deadline.astimezone(VN_TZ)
     deadline_date = deadline.date().isoformat() if deadline else item.deadline_date
     deadline_day = datetime.fromisoformat(deadline_date).date() if deadline_date else None
-    explicit_times = all(value and re.search(r"(?:\d{1,2}h|\d{1,2}:\d{2})", value) for value in (item.start, item.end))
+    start_has_time, end_has_time = (
+        bool(value and CLOCK_PATTERN.search(value))
+        for value in (item.start, item.end)
+    )
     multi_day = bool(start and end and (end.date() - start.date()).days > (1 if item.all_day else 0))
-    complete = bool(start and not multi_day and (item.all_day or (end and end > start and explicit_times)))
+    complete = bool(start and not multi_day and (item.all_day or (end and end > start and start_has_time and end_has_time)))
     confident = item.confidence >= CONFIDENCE_THRESHOLD
     return CalendarDraft(
         title=item.title, date=start.date() if start else deadline_day, all_day=item.all_day,
-        start_time=start.strftime("%H:%M") if complete and confident and not item.all_day else "",
-        end_time=end.strftime("%H:%M") if complete and confident and end and not item.all_day else "",
+        start_time=start.strftime("%H:%M") if start and start_has_time and not item.all_day else "",
+        end_time=end.strftime("%H:%M") if end and end_has_time and not multi_day and not item.all_day else "",
         repeat=item.repeat, custom_repeat=item.custom_repeat, has_deadline=bool(deadline_date),
         deadline_date=deadline_date, deadline_at=deadline, description=(item.description or "") + (
             f"\nNguồn nêu lịch nhiều ngày ({item.start} → {item.end}). Form công việc này theo một ngày; cần rà soát lại phạm vi trước khi duyệt." if multi_day else ""),

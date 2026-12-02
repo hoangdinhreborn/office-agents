@@ -1101,5 +1101,246 @@
         "$value": 0.07
       }
     }
+  },
+  "spacing": {
+    "0": {
+      "$type": "dimension",
+      "$value": "0px"
+    },
+    "4": {
+      "$type": "dimension",
+      "$value": "4px"
+    },
+    "8": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
+    "12": {
+      "$type": "dimension",
+      "$value": "12px"
+    },
+    "16": {
+      "$type": "dimension",
+      "$value": "16px"
+    },
+    "24": {
+      "$type": "dimension",
+      "$value": "24px"
+    },
+    "32": {
+      "$type": "dimension",
+      "$value": "32px"
+    },
+    "48": {
+      "$type": "dimension",
+      "$value": "48px"
+    }
+  },
+  "radius": {
+    "xs": {
+      "$type": "dimension",
+      "$value": "6px",
+      "$description": "Badges, tags, skeleton text bars"
+    },
+    "sm": {
+      "$type": "dimension",
+      "$value": "8px",
+      "$description": "Compact 28-32px controls, menu items"
+    },
+    "md": {
+      "$type": "dimension",
+      "$value": "10px",
+      "$description": "Standard 36px buttons and inputs"
+    },
+    "lg": {
+      "$type": "dimension",
+      "$value": "12px",
+      "$description": "40-44px controls, standard containers"
+    },
+    "xl": {
+      "$type": "dimension",
+      "$value": "16px",
+      "$description": "Feature cards, dialogs, drawers"
+    },
+    "2xl": {
+      "$type": "dimension",
+      "$value": "18px",
+      "$description": "Large modals and pricing containers"
+    },
+    "full": {
+      "$type": "dimension",
+      "$value": "9999px",
+      "$description": "Intrinsic circles and standalone pills"
+    }
+  },
+  "elevation": {
+    "light": {
+      "1": {
+        "$type": "shadow",
+        "$value": "0 1px 2px rgba(0,0,0,0.06), 0 4px 12px rgba(0,0,0,0.05)"
+      },
+      "2": {
+        "$type": "shadow",
+        "$value": "0 2px 4px rgba(0,0,0,0.07), 0 8px 20px rgba(0,0,0,0.08)"
+      },
+      "3": {
+        "$type": "shadow",
+        "$value": "0 4px 8px rgba(0,0,0,0.08), 0 16px 36px rgba(0,0,0,0.12)"
+      },
+      "4": {
+        "$type": "shadow",
+        "$value": "0 6px 12px rgba(0,0,0,0.10), 0 24px 48px rgba(0,0,0,0.16)"
+      }
+    },
+    "darkTonalSurface": {
+      "0": {
+        "$type": "color",
+        "$value": "#0A0A0A",
+        "$description": "Dark canvas (layer 0)"
+      },
+      "1": {
+        "$type": "color",
+        "$value": "#141414",
+        "$description": "Dark docked surface (layer 1)"
+      },
+      "2": {
+        "$type": "color",
+        "$value": "#1F1F1F",
+        "$description": "Dark raised container (layer 2)"
+      },
+      "3": {
+        "$type": "color",
+        "$value": "#292929",
+        "$description": "Dark floating popover/menu (layer 3)"
+      },
+      "4": {
+        "$type": "color",
+        "$value": "#333333",
+        "$description": "Dark modal/toast surface (layer 4-5)"
+      }
+    }
+  },
+  "layer": {
+    "canvas": {
+      "$type": "number",
+      "$value": 0
+    },
+    "surface": {
+      "$type": "number",
+      "$value": 10
+    },
+    "raised": {
+      "$type": "number",
+      "$value": 20
+    },
+    "floating": {
+      "$type": "number",
+      "$value": 100
+    },
+    "modal": {
+      "$type": "number",
+      "$value": 200
+    },
+    "notify": {
+      "$type": "number",
+      "$value": 300
+    }
+  },
+  "motion": {
+    "fast": {
+      "$type": "duration",
+      "$value": "120ms"
+    },
+    "normal": {
+      "$type": "duration",
+      "$value": "180ms"
+    },
+    "slow": {
+      "$type": "duration",
+      "$value": "240ms"
+    },
+    "easingOut": {
+      "$type": "cubicBezier",
+      "$value": [
+        0.16,
+        1.0,
+        0.3,
+        1.0
+      ]
+    },
+    "skeletonDuration": {
+      "$type": "duration",
+      "$value": "1400ms"
+    }
+  },
+  "skeleton": {
+    "lightBase": {
+      "$type": "color",
+      "$value": "rgba(0, 0, 0, 0.06)"
+    },
+    "lightHighlight": {
+      "$type": "color",
+      "$value": "rgba(0, 0, 0, 0.12)"
+    },
+    "darkBase": {
+      "$type": "color",
+      "$value": "rgba(255, 255, 255, 0.08)"
+    },
+    "darkHighlight": {
+      "$type": "color",
+      "$value": "rgba(255, 255, 255, 0.15)"
+    },
+    "delayMs": {
+      "$type": "number",
+      "$value": 200
+    },
+    "minVisibleMs": {
+      "$type": "number",
+      "$value": 350
+    }
+  },
+  "state": {
+    "hoverSurfaceAlpha": {
+      "$type": "number",
+      "$value": 0.06
+    },
+    "activeSurfaceAlpha": {
+      "$type": "number",
+      "$value": 0.1
+    },
+    "focusRingWidth": {
+      "$type": "dimension",
+      "$value": "2px"
+    },
+    "focusRingOffset": {
+      "$type": "dimension",
+      "$value": "2px"
+    },
+    "disabledOpacity": {
+      "$type": "number",
+      "$value": 0.45
+    }
+  },
+  "semantic": {
+    "light": {
+      "canvas": {
+        "$type": "color",
+        "$value": "#FFFFFF"
+      },
+      "accentInk": {
+        "$type": "color",
+        "$value": "#8A5100"
+      }
+    },
+    "dark": {
+      "canvas": {
+        "$type": "color",
+        "$value": "{elevation.darkTonalSurface.0}"
+      },
+      "accentInk": {
+        "$type": "color",
+        "$value": "#FCA311"
+      }
+    }
   }
 }

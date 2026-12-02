@@ -7,18 +7,20 @@ export const MAX_REPLY_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 const sendSchema = z.object({
   id: z.string(), project_id: z.string(), resource_id: z.string(), solution_id: z.string(),
   to: z.array(z.string()), cc: z.array(z.string()), subject: z.string(), body: z.string(),
+  body_html: z.string().nullable().optional(),
   files: z.array(z.object({ id: z.string(), name: z.string(), size_bytes: z.number().nonnegative(), source: z.enum(['upload', 'resource']), resource_id: z.string().optional() })),
   links: z.array(z.object({ id: z.string(), label: z.string(), url: z.string() })),
   status: z.enum(['sending', 'sent', 'uncertain', 'failed']), error: z.string().nullable(), sent_at: z.string().nullable(),
 });
 export interface ReplySendRecord extends SentMailRecord {
+  bodyHtml?: string | null;
   status: 'sending' | 'sent' | 'uncertain' | 'failed';
   error?: string;
 }
 function toSendRecord(value: unknown): ReplySendRecord {
   const record = sendSchema.parse(value);
   return { id: record.id, projectId: record.project_id, resourceId: record.resource_id, solutionId: record.solution_id,
-    toEmails: record.to, ccEmails: record.cc, subject: record.subject, body: record.body,
+    toEmails: record.to, ccEmails: record.cc, subject: record.subject, body: record.body, bodyHtml: record.body_html,
     files: record.files.map((f) => ({ id: f.id, name: f.name, sizeLabel: formatBytesVi(f.size_bytes), sizeBytes: f.size_bytes, source: f.source, resourceId: f.resource_id })),
     links: record.links, sentAt: record.sent_at || '', status: record.status, error: record.error || undefined };
 }
@@ -35,12 +37,13 @@ export async function draftReply(projectId: string, resourceId: string, solution
 export interface SendReplyInput {
   requestId: string; projectId: string; resourceId: string; solutionId: string;
   toEmails: string[]; ccEmails: string[]; subject: string; body: string;
+  bodyHtml?: string | null;
   files: ReplyAttachmentFile[]; links: ReplyAttachmentLink[]; saveNewEmailsToProject: boolean;
 }
 function replyPayload(input: SendReplyInput) {
   return { request_id: input.requestId, approved: true,
     resource_id: input.resourceId, solution_id: input.solutionId, to: input.toEmails, cc: input.ccEmails,
-    subject: input.subject, body: input.body, resource_ids: input.files.filter((f) => f.source === 'resource').map((f) => f.resourceId),
+    subject: input.subject, body: input.body, body_html: input.bodyHtml, resource_ids: input.files.filter((f) => f.source === 'resource').map((f) => f.resourceId),
     links: input.links, save_new_emails_to_project: input.saveNewEmailsToProject };
 }
 export async function sendReply(input: SendReplyInput) {

@@ -12,6 +12,7 @@ from app.database.models import EmailProcessedRecord, ProjectMemberRecord, Proje
 from app.integrations.gmail import gmail_service
 from app.schemas.email import EmailMessage
 from app.services.email_analysis import analyze_email_context
+from app.services.llm_settings import LLMError
 from app.services.projects import require_project
 
 logger = logging.getLogger(__name__)
@@ -149,10 +150,11 @@ def retry_email_analysis(db: Session, record: EmailProcessedRecord):
     try:
         _extract_saved_pdfs(db, record)
         _analyze_saved_record(db, record)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         record.status = "error"
-        record.error_message = "Phân tích lại thất bại. Kiểm tra PDF/OCR và provider; nội dung đã lưu được giữ nguyên. Chưa gửi thư hoặc tạo lịch."
+        detail = str(exc) if isinstance(exc, LLMError) else "Hãy thử lại."
+        record.error_message = f"Chưa phân tích lại được email. {detail}"
         db.commit()
         raise RuntimeError(record.error_message) from None
     return email_payload(record)
@@ -204,11 +206,12 @@ def _process_queued(db: Session, record: EmailProcessedRecord):
     try:
         _extract_saved_pdfs(db, record)
         _analyze_saved_record(db, record)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         record.status = "error"
         record.processing_stage = "Phân tích thất bại"
-        record.error_message = "Không hoàn tất phân tích email/PDF. Nội dung đã nhận được giữ lại; chưa tạo lịch hoặc gửi thư."
+        detail = f" {exc}" if isinstance(exc, LLMError) else ""
+        record.error_message = f"Không hoàn tất phân tích email/PDF.{detail} Nội dung đã nhận được giữ lại; chưa tạo lịch hoặc gửi thư."
         db.commit()
         logger.warning("Email processing failed project_id=%s resource_id=%s", record.project_id, record.id)
         raise
@@ -235,6 +238,8 @@ def _project_labels(projects: list[ProjectRecord]) -> dict[str, str]:
 
 
 def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progress=None) -> dict:
+    from app.services.inbox_routing import inbox_routing_enabled
+
     project = require_project(db, project_id)
     if not project.mail_label_name:
         raise ValueError("Dự án chưa được gắn nhãn Gmail.")
@@ -274,7 +279,7 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
         existing_project_labels = {pid for pid, label_id in label_ids.items() if label_id in msg.label_ids}
         if project.id not in existing_project_labels:
             # An existing project label is the user's routing decision.
-            if existing_project_labels or not member:
+            if existing_project_labels or not member or inbox_routing_enabled(db):
                 return
             if len(members) > 1:
                 result["ambiguous_sender_ids"].append(msg.id)
@@ -298,7 +303,9 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
             result["already_processed"] += 1
         report()
 
-    sources = [(project.mail_label_name, label_ids[project.id], None), ("INBOX", "INBOX", project_members)]
+    sources = [(project.mail_label_name, label_ids[project.id], None)]
+    if not inbox_routing_enabled(db):
+        sources.append(("INBOX", "INBOX", project_members))
     for label, source_label_id, senders in sources:
         if senders == []:
             continue
@@ -321,7 +328,11 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
 
 
 def route_project_email(db: Session, project_id: str, message_id: str) -> dict:
+    from app.services.inbox_routing import inbox_routing_enabled
+
     project = require_project(db, project_id)
+    if inbox_routing_enabled(db):
+        raise ValueError("Inbox đang được phân loại tự động; hãy mở chuông Gmail để phân loại thư này.")
     if not project.mail_label_name:
         raise ValueError("Dự án chưa được gắn nhãn Gmail.")
     message = gmail_service.get_message_identity(message_id)

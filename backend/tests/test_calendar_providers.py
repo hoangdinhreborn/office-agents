@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
+from google.auth.exceptions import RefreshError
 import pytest
 from zoneinfo import ZoneInfo
 
@@ -94,3 +95,21 @@ def test_google_calendar_provider_list_events():
     assert len(events) == 1
     assert events[0]["id"] == "event_001"
     assert events[0]["summary"] == "Review mã nguồn"
+
+
+@pytest.mark.parametrize(("failure", "status"), [
+    (PermissionError(), 401), (RefreshError("invalid_grant"), 401),
+    (RefreshError("temporary failure", retryable=True), 503), (TimeoutError(), 503),
+])
+def test_conflict_check_distinguishes_reconnect_from_retry(failure, status):
+    from fastapi import HTTPException
+    from app.schemas.calendar import CalendarDraft
+    from app.services.calendar_workflow import conflicts
+
+    draft = CalendarDraft(title="Bàn giao", date="2026-12-06", start_time="20:00", end_time="21:00")
+    db = MagicMock()
+    with patch("app.services.calendar_workflow.google_calendar.list_events_range", side_effect=failure):
+        with pytest.raises(HTTPException) as exc:
+            conflicts(db, draft)
+    assert exc.value.status_code == status
+    db.query.assert_not_called()

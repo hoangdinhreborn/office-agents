@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { baseUrl, jsonRequest, projectPath } from './api-client';
 import { calendarDraftItemSchema } from './calendar-api';
+import type { ChatAttachments } from '../types/workspace';
+
+export const chatEmailDraftSchema = z.object({
+  id: z.string(), to: z.array(z.string()), subject: z.string(), body: z.string(),
+  body_html: z.string().nullable().optional(),
+  all_project_members: z.boolean().optional(),
+  files: z.array(z.object({ id: z.string(), name: z.string(), size_bytes: z.number() })).optional(),
+  status: z.enum(['draft', 'sending', 'sent', 'failed', 'uncertain']), error: z.string().nullable(),
+});
 
 const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('status'), text: z.string() }),
@@ -11,19 +20,25 @@ const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('done'), response: z.string(), referenced_source_names: z.array(z.string()).default([]), session_id: z.string(), model_id: z.string().nullable(),
     provider_id: z.string().nullable(), fallback_used: z.boolean(), thinking_process: z.string(),
     processing_steps: z.array(z.string()), duration_seconds: z.number().nullable(),
-    calendar_data: z.object({ drafts: z.array(calendarDraftItemSchema) }).nullable() }),
+    calendar_data: z.object({ drafts: z.array(calendarDraftItemSchema) }).nullable(),
+    email_draft: chatEmailDraftSchema.nullish() }),
 ]);
 export type ChatStreamEvent = z.infer<typeof eventSchema>;
 
 export async function streamChat(projectId: string, sessionId: string | null, message: string, resourceIds: string[], modelId: string,
-  onEvent: (event: ChatStreamEvent) => void) {
+  onEvent: (event: ChatStreamEvent) => void, attachments: ChatAttachments = {}) {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const touch = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 45_000); };
   touch();
   try {
     const response = await fetch(`${baseUrl}${projectPath('/api/chat/stream', projectId)}`, {
-      ...jsonRequest('POST', { message, session_id: sessionId, resource_ids: resourceIds, model_id: modelId }),
+      ...jsonRequest('POST', {
+        message, session_id: sessionId, resource_ids: resourceIds, model_id: modelId,
+        tools: attachments.tools, recipient_emails: attachments.recipientEmails,
+        mentioned_resource_ids: attachments.resourceIds,
+        all_project_members: attachments.allProjectMembers, inline_references: attachments.inlineReferences,
+      }),
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, signal: controller.signal,
     });
     if (!response.ok) {

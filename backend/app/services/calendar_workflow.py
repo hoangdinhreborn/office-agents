@@ -9,6 +9,8 @@ from threading import RLock
 from functools import wraps
 
 from fastapi import HTTPException
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from icalendar import Alarm, Calendar, Event, Timezone, TimezoneStandard, vRecur
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -114,7 +116,7 @@ def import_legacy_drafts(db: Session):
     db.commit()
 
 
-def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft, revision: int):
+def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft, revision: int, *, commit: bool = True):
     if record.approved_event_id or db.query(CalendarRecord).filter_by(draft_id=record.id).filter(CalendarRecord.status.in_(ACTIVE)).first():
         raise HTTPException(409, "Nháp đã có thao tác tạo lịch. Hãy đối soát hoặc hoàn tác lịch đó trước khi sửa.")
     changed = db.query(CalendarDraftRecord).filter_by(id=record.id, revision=revision).update(
@@ -122,7 +124,8 @@ def update_draft(db: Session, record: CalendarDraftRecord, draft: CalendarDraft,
     if not changed:
         db.rollback()
         raise HTTPException(409, "Nháp đã thay đổi ở lượt khác. Mở lại nháp mới nhất trước khi sửa.")
-    db.commit()
+    if commit:
+        db.commit()
     db.refresh(record)
     return draft_payload(db, record)
 
@@ -195,8 +198,21 @@ def conflicts(db: Session, draft: CalendarDraft, exclude_event: CalendarRecord |
     start, end = draft.time_range()
     try:
         cloud = google_calendar.list_events_range(start, end)
+    except PermissionError:
+        raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+    except RefreshError as exc:
+        if not exc.retryable:
+            raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+        logger.warning("Temporary Google Calendar token refresh failure")
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
+    except HttpError as exc:
+        if exc.resp.status == 401:
+            raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+        logger.warning("Google Calendar conflict check failed: HTTP %s", exc.resp.status)
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
     except Exception:
-        raise HTTPException(503, "Chưa kiểm tra được lịch Google. Không coi danh sách lỗi là lịch trống.") from None
+        logger.warning("Google Calendar conflict check failed", exc_info=True)
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
     result = []
     for item in cloud:
         if item.get("transparency") == "transparent":

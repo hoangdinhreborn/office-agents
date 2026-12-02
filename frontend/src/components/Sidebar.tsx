@@ -11,9 +11,8 @@ import {
   IconSelector,
   IconSun,
   IconTrash,
-  IconX,
 } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Popover,
   PopoverContent,
@@ -21,7 +20,8 @@ import {
 } from '@/src/components/ui/popover';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { ChatSession, ThemeMode } from '../types/workspace';
-import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
+import { ConfirmDeleteDialog, SafetyConfirmDialog } from './ConfirmDeleteDialog';
+import { InboxBell } from './InboxBell';
 import { formatShortDate } from '../utils/format';
 
 const THEME_OPTIONS: Array<{
@@ -42,6 +42,8 @@ export function Sidebar() {
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
   const projects = useWorkspaceStore((s) => s.projects);
+  const projectLoads = useWorkspaceStore((s) => s.projectLoads);
+  const loadProjectSection = useWorkspaceStore((s) => s.loadProjectSection);
   const openProjectsList = useWorkspaceStore((s) => s.openProjectsList);
   const openChatSession = useWorkspaceStore((s) => s.openChatSession);
   const deleteChatSession = useWorkspaceStore((s) => s.deleteChatSession);
@@ -60,14 +62,9 @@ export function Sidebar() {
     setUserPopoverOpen(false);
   }, [sidebarOpen]);
 
-  useEffect(() => {
-    if (!logoutDialogOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLogoutDialogOpen(false);
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [logoutDialogOpen]);
+  const accountButton = useRef<HTMLButtonElement>(null);
+  const historyLoading = projects.some(({ id }) => projectLoads[id]?.sessions === 'loading');
+  const historyErrors = projects.filter(({ id }) => projectLoads[id]?.sessions === 'error');
 
   const getProjectTitle = (projectId: string) =>
     projects.find((p) => p.id === projectId)?.title ?? 'Dự án';
@@ -169,6 +166,7 @@ export function Sidebar() {
               )}
               {sidebarOpen && <span className="whitespace-nowrap truncate">Dự án</span>}
             </button>
+            <InboxBell expanded={sidebarOpen} />
           </div>
 
           {/* group.chat-session (scroll: enable, title: history) */}
@@ -184,8 +182,15 @@ export function Sidebar() {
               </div>
             )}
 
-            <div className="flex-1 min-h-0 scroll-area flex flex-col gap-1 pr-0.5">
-              {chatSessions.length === 0 ? (
+            <div aria-busy={historyLoading} className="flex-1 min-h-0 scroll-area flex flex-col gap-1 pr-0.5">
+              {historyErrors.length > 0 && <button type="button"
+                onClick={() => { for (const project of historyErrors) void loadProjectSection(project.id, 'sessions'); }}
+                className="min-h-8 px-3 text-left text-xs font-semibold text-[var(--warning-fg)] underline">Tải lại lịch sử chat</button>}
+              {chatSessions.length === 0 && historyLoading ? (
+                <div role="status" aria-label="Đang tải lịch sử chat" className="space-y-2 px-3 py-2">
+                  <span className="skeleton-block block h-8 w-full" /><span className="skeleton-block block h-8 w-full" />
+                </div>
+              ) : chatSessions.length === 0 ? (
                 sidebarOpen ? (
                   <p className="px-3 py-4 text-[13px] leading-[20px] text-[var(--text-muted)]">
                     Chưa có cuộc hội thoại nào. Mở một dự án để bắt đầu.
@@ -259,6 +264,7 @@ export function Sidebar() {
               {sidebarOpen ? (
                 <button
                   type="button"
+                  ref={accountButton}
                   aria-label={`Tùy chọn tài khoản ${currentUser.name}`}
                   className="w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-[10px] bg-transparent hover:bg-[var(--surface-card-hover)] transition-colors text-left cursor-pointer"
                 >
@@ -292,6 +298,7 @@ export function Sidebar() {
               ) : (
                 <button
                   type="button"
+                  ref={accountButton}
                   aria-label={`Tài khoản ${currentUser.name}`}
                   title={currentUser.name}
                   className="w-10 h-10 rounded-full flex items-center justify-center bg-transparent hover:bg-[var(--surface-card-hover)] transition-colors shrink-0 cursor-pointer"
@@ -380,70 +387,11 @@ export function Sidebar() {
         </div>
       </aside>
 
-      {/* Logout Dialog: header (title + x), content (recommendation), footer right-aligned (Đăng xuất outline, Hủy filled) */}
-      {logoutDialogOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4"
-          onClick={() => setLogoutDialogOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="logout-dialog-title"
-        >
-          <div
-            className="w-full max-w-[420px] rounded-[16px] bg-[var(--surface)] elevated-container flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-6 py-4">
-              <h3
-                id="logout-dialog-title"
-                className="text-[20px] leading-[24px] font-semibold text-[var(--text)]"
-              >
-                Đăng xuất khỏi phiên làm việc
-              </h3>
-              <button
-                type="button"
-                aria-label="Đóng hộp thoại đăng xuất"
-                title="Đóng"
-                onClick={() => setLogoutDialogOpen(false)}
-                className="w-9 h-9 flex items-center justify-center rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors cursor-pointer"
-              >
-                <IconX size={20} stroke={1.75} />
-              </button>
-            </div>
-
-            <div className="h-px w-full bg-[var(--divider)]" />
-
-            <div className="px-6 py-5">
-              <p className="text-[16px] leading-[24px] text-[var(--text-body)]">
-                Phiên làm việc hiện tại sẽ kết thúc. Toàn bộ dự án, tài liệu đã tóm tắt và lịch đã
-                duyệt vẫn được lưu an toàn tại máy cục bộ.
-              </p>
-            </div>
-
-            <div className="h-px w-full bg-[var(--divider)]" />
-
-            <div className="flex items-center justify-end gap-3 px-6 py-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setLogoutDialogOpen(false);
-                  logoutUser();
-                }}
-                className="px-4 py-2 rounded-[8px] bg-transparent border border-[var(--destroy-fg)]/45 text-[14px] leading-[20px] font-semibold text-[var(--destroy-fg)] hover:border-[var(--destroy-fg)] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Đăng xuất
-              </button>
-              <button
-                type="button"
-                onClick={() => setLogoutDialogOpen(false)}
-                className="px-5 py-2 rounded-[8px] bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] text-[14px] leading-[20px] font-semibold hover:bg-[var(--primary-btn-hover)] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Hủy
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <SafetyConfirmDialog open={logoutDialogOpen} title="Đăng xuất?"
+        description="Bạn sẽ cần đăng nhập lại để tiếp tục làm việc."
+        confirmLabel="Đăng xuất" busyLabel="Đang đăng xuất…" onOpenChange={setLogoutDialogOpen}
+        restoreFocus={() => accountButton.current?.focus()}
+        onConfirm={async () => { logoutUser(); return true; }} />
       <ConfirmDeleteDialog open={Boolean(deleteTarget)} title="Xóa phiên chat?"
         description={`Xóa vĩnh viễn “${deleteTarget?.title || ''}” và toàn bộ tin nhắn trong phiên. Dự án và tài nguyên vẫn được giữ lại.`}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}

@@ -6,7 +6,8 @@ const statusSchema = z.object({
   configuration_error: z.string().nullable(),
 });
 export const loadGoogleAuthStatus = async () => statusSchema.parse(await apiRequest('/api/auth/google/status', { signal: AbortSignal.timeout(15000) }));
-export const startGoogleLogin = () => window.location.assign(`${baseUrl}/api/auth/google/start`);
+export const googleLoginUrl = `${baseUrl}/api/auth/google/start`;
+export const startGoogleLogin = () => window.location.assign(googleLoginUrl);
 
 const oauthErrors: Record<string, string> = {
   configuration: 'Cấu hình Google OAuth chưa hợp lệ. Kiểm tra credentials và địa chỉ callback ở backend.',

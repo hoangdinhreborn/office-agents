@@ -39,6 +39,17 @@ def init_db():
     # Additive, repeatable migration: preserve old rows, files and provider IDs.
     owned_tables = ("documents", "emails_processed", "calendar_events", "solutions", "tasks", "chat_sessions", "rl_feedbacks")
     with engine.begin() as conn:
+        project_columns = {c["name"] for c in inspect(conn).get_columns("projects")}
+        if "inbox_rules_json" not in project_columns:
+            conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN inbox_rules_json TEXT NOT NULL DEFAULT '[]'")
+        if "inbox_sync_requested_at" not in project_columns:
+            conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN inbox_sync_requested_at TIMESTAMP")
+        mailbox_columns = {c["name"] for c in inspect(conn).get_columns("inbox_mailboxes")}
+        if "ai_classification_enabled" not in mailbox_columns:
+            conn.exec_driver_sql("ALTER TABLE inbox_mailboxes ADD COLUMN ai_classification_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+        notification_columns = {c["name"] for c in inspect(conn).get_columns("inbox_notifications")}
+        if "target_label_name" not in notification_columns:
+            conn.exec_driver_sql("ALTER TABLE inbox_notifications ADD COLUMN target_label_name VARCHAR(255)")
         for table in owned_tables:
             columns = {c["name"] for c in inspect(conn).get_columns(table)}
             if "project_id" not in columns:

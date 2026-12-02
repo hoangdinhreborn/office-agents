@@ -27,6 +27,7 @@ def serialize_project(db: Session, project: ProjectRecord) -> dict:
             "mail_sync_interval_minutes": project.mail_sync_interval_minutes,
             "default_reminder_minutes": project.default_reminder_minutes,
             "collect_rl_feedback": project.collect_rl_feedback,
+            "inbox_rules": json.loads(project.inbox_rules_json or "[]"),
         },
     }
 
@@ -39,8 +40,10 @@ def write_project(db: Session, project: ProjectRecord, values: ProjectCreate | P
     if values.icon is not None:
         project.icon = values.icon
     if values.config is not None:
-        for key, value in values.config.model_dump().items():
+        for key, value in values.config.model_dump(exclude={"inbox_rules"}).items():
             setattr(project, key, value)
+        if "inbox_rules" in values.config.model_fields_set:
+            project.inbox_rules_json = json.dumps([rule.model_dump() for rule in values.config.inbox_rules], ensure_ascii=False)
         project.mail_label_key = project.mail_label_name.casefold() if project.mail_label_name else None
     try:
         db.add(project)

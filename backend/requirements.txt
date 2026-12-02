@@ -17,3 +17,4 @@ apscheduler>=3.10.0
 python-multipart>=0.0.9
 sqlalchemy>=2.0.0
 pytest>=8.0.0
+nh3>=0.2.21,<0.4
