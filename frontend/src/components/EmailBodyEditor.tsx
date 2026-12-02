@@ -52,10 +52,11 @@ const extensions = [StarterKit.configure({
   link: { openOnClick: false },
 })];
 
-export function EmailBodyEditor({ value, onChange, disabled = false, id }: {
+export function EmailBodyEditor({ value, onChange, disabled = false, loading = false, id }: {
   value: EmailBody;
   onChange: (value: EmailBody) => void;
   disabled?: boolean;
+  loading?: boolean;
   id?: string;
 }) {
   const [linkInput, setLinkInput] = useState<string | null>(null);
@@ -63,12 +64,12 @@ export function EmailBodyEditor({ value, onChange, disabled = false, id }: {
   const editor = useEditor({
     extensions,
     content: value.html || plainEmailHtml(value.text),
-    editable: !disabled,
+    editable: !disabled && !loading,
     editorProps: {
       attributes: {
         ...(id ? { id } : {}),
         role: 'textbox', 'aria-label': 'Nội dung email', 'aria-multiline': 'true',
-        class: 'min-h-[150px] max-h-[360px] overflow-y-auto p-3 text-[14px] leading-[22px] outline-none break-words [&_p+p]:mt-3 [&_ul]:my-2 [&_ul]:list-disc [&_ol]:my-2 [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6 [&_blockquote]:border-l [&_blockquote]:pl-3 [&_a]:text-[var(--accent-ink)] [&_a]:underline',
+        class: 'min-h-[150px] p-3 text-[14px] leading-[22px] break-words [&_p+p]:mt-3 [&_ul]:my-2 [&_ul]:list-disc [&_ol]:my-2 [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6 [&_blockquote]:border-l [&_blockquote]:pl-3 [&_a]:text-[var(--accent-ink)] [&_a]:underline',
       },
     },
     onUpdate: ({ editor: current }) => onChange({ text: emailPlainText(current.getJSON()), html: current.getHTML() }),
@@ -90,7 +91,7 @@ export function EmailBodyEditor({ value, onChange, disabled = false, id }: {
     }
   }, [editor, value.html, value.text]);
 
-  useEffect(() => { editor?.setEditable(!disabled, false); }, [editor, disabled]);
+  useEffect(() => { editor?.setEditable(!disabled && !loading, false); }, [editor, disabled, loading]);
 
   if (!editor) return null;
   const applyLink = () => {
@@ -126,19 +127,20 @@ export function EmailBodyEditor({ value, onChange, disabled = false, id }: {
     { label: 'Làm lại', Icon: IconArrowForwardUp, unavailable: !format?.redo, action: () => editor.chain().focus().redo().run() },
   ];
   return (
-    <div className="rounded-[10px] border border-[var(--border)] focus-within:border-[var(--border-hover)]">
+    <div aria-busy={loading} className="rounded-[var(--ds-radius-md)] border border-[var(--border)]">
       {!disabled && (
         <div role="group" aria-label="Định dạng email" className="flex flex-wrap gap-1 border-b border-[var(--border)] p-1.5">
-          {controls.map(({ label, Icon, active, unavailable, action }) => (
+          {controls.map(({ label, Icon, active, unavailable, action }) => loading
+            ? <span key={label} aria-hidden="true" className="skeleton-block size-8" /> : (
             <button key={label} type="button" aria-label={label} title={label} aria-pressed={active}
               disabled={unavailable} onMouseDown={(event) => event.preventDefault()} onClick={action}
-              className={`inline-flex size-8 items-center justify-center rounded-[6px] hover:bg-[var(--surface-control)] disabled:opacity-40 ${active ? 'bg-[var(--surface-control)] text-[var(--accent-ink)]' : 'text-[var(--text)]'}`}>
+              className={`inline-flex size-8 items-center justify-center rounded-[var(--ds-radius-xs)] hover:bg-[var(--surface-control)] disabled:opacity-40 ${active ? 'bg-[var(--surface-control)] text-[var(--accent-ink)]' : 'text-[var(--text)]'}`}>
               <Icon size={17} aria-hidden="true" />
             </button>
           ))}
         </div>
       )}
-      {!disabled && linkInput !== null && (
+      {!disabled && !loading && linkInput !== null && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] p-2 text-[13px]">
           <input aria-label="Địa chỉ liên kết" placeholder="https://" type="text" value={linkInput}
             onChange={(event) => { setLinkInput(event.target.value); setLinkError(false); }}
@@ -156,7 +158,14 @@ export function EmailBodyEditor({ value, onChange, disabled = false, id }: {
           {linkError && <span role="alert" className="w-full text-[var(--destroy-fg)]">Nhập liên kết http://, https:// hoặc mailto: hợp lệ.</span>}
         </div>
       )}
-      <EditorContent editor={editor} />
+      <div className="relative">
+        <EditorContent editor={editor} className={loading ? 'invisible' : undefined} />
+        {loading && <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col gap-2 p-3">
+          <span className="skeleton-block h-4 w-3/4" />
+          <span className="skeleton-block h-4 w-11/12" />
+          <span className="skeleton-block h-4 w-1/2" />
+        </div>}
+      </div>
     </div>
   );
 }

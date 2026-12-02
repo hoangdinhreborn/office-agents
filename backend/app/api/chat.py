@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as MultipartUpload
 
 from app.services.projects import owned_query, project_scope, require_project
-from app.services.chat_runtime import run_project_chat
+from app.services.chat_runtime import mail_pdf_reference, run_project_chat
 from app.services.calendar_workflow import ACTIVE, add_drafts, draft_payload, update_draft
 from app.services.email_reply import chat_email_view, check_chat_email, read_mail_uploads, send_chat_email
 from app.schemas.calendar import CalendarDraft
@@ -335,6 +335,7 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         message=request.message.strip(), history=history, model=request.model_id,
         progress=progress, emit=emit, editable_drafts=editable_drafts, requested_tools=request.tools,
         recipient_emails=request.recipient_emails,
+        mentioned_resource_ids=request.mentioned_resource_ids,
         all_project_members=request.all_project_members and bool(re.search(r"(?<!\S)@all(?=\s|$)", request.message, re.IGNORECASE)),
     )
     result, source_names = run.result, run.source_names
@@ -351,9 +352,9 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         session = ChatSessionRecord(project_id=project_id, title=request.message.strip()[:80])
         db.add(session)
         db.flush()
-    drafts = add_drafts(db, project_id, run.drafts,
-                       request.resource_ids[0] if len(set(request.resource_ids)) == 1 else None,
-                       session.id) if run.drafts else []
+    resource_id = request.resource_ids[0] if len(set(request.resource_ids)) == 1 else None
+    attachment = mail_pdf_reference(resource_id) if resource_id else None
+    drafts = add_drafts(db, project_id, run.drafts, attachment[0] if attachment else resource_id, session.id) if run.drafts else []
     if run.draft_update:
         draft_id, revision, updated = run.draft_update
         draft = owned_query(db, CalendarDraftRecord, project_id).filter_by(id=draft_id, session_id=session.id).populate_existing().first()
@@ -363,7 +364,7 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         drafts.append(draft)
     assistant_message_id = str(uuid.uuid4())
     inline_references = list(dict.fromkeys(
-        value for value in request.inline_references if 0 < len(value) <= 255 and value in request.message
+        value for value in request.inline_references if 0 < len(value) <= 512 and value in request.message
     ))
     db.add_all([
         ChatMessageRecord(session_id=session.id, role="user", content=request.message.strip(),

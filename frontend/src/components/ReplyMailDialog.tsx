@@ -1094,7 +1094,7 @@ export function ReplyMailDialog({
                       type="button"
                       aria-label={`Gỡ tệp ${file.name}`}
                       onClick={() => handleRemoveFile(file.id)}
-                      className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
+                      className="size-8 p-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
                     >
                       <IconX size={14} stroke={2} />
                     </button>
@@ -1125,7 +1125,7 @@ export function ReplyMailDialog({
                       type="button"
                       aria-label={`Gỡ liên kết ${link.label}`}
                       onClick={() => handleRemoveLink(link.id)}
-                      className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
+                      className="size-8 p-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
                     >
                       <IconX size={14} stroke={2} />
                     </button>
@@ -1154,12 +1154,9 @@ export function ReplyMailDialog({
               </button>
             </div>
             {draftNote && <p role="status" className="text-[13px] text-[var(--text-muted)]">{draftNote}</p>}
-            {isDrafting && <div role="status" className="flex flex-col gap-2 py-2">
-              <span className="text-[12px] text-[var(--text-muted)]">{historyReady ? 'Đang soạn nội dung theo phương án đã chọn…' : 'Đang kiểm tra trạng thái gửi trước đó…'}</span>
-              {[100, 85, 65].map((width) => <div key={width} className="h-3 rounded bg-[var(--surface-control)] animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />)}
-            </div>}
+            {isDrafting && <span role="status" className="sr-only">{historyReady ? 'Đang soạn nháp email…' : 'Đang kiểm tra trạng thái gửi…'}</span>}
             <EmailBodyEditor id="reply-body-editor" value={editorBody} onChange={setEditorBody}
-              disabled={isSending || Boolean(pendingSendId)} />
+              disabled={isSending || Boolean(pendingSendId)} loading={isDrafting} />
           </div>
 
           {formError && (

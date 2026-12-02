@@ -10,7 +10,7 @@ import {
   IconTag,
   IconX,
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type {
@@ -35,6 +35,8 @@ export function ProjectDetailPage() {
   const setRightTabOpen = useWorkspaceStore((s) => s.setRightTabOpen);
   const openMailOverviewReportPdf = useWorkspaceStore((s) => s.openMailOverviewReportPdf);
   const closePdfViewer = useWorkspaceStore((s) => s.closePdfViewer);
+  const sectionLoads = useWorkspaceStore((s) => activeProjectId ? s.projectLoads[activeProjectId] : undefined);
+  const loadProjectSection = useWorkspaceStore((s) => s.loadProjectSection);
   const updateProjectConfig = useWorkspaceStore((s) => s.updateProjectConfig);
   const mailboxLabels = useWorkspaceStore((s) => s.mailboxLabels);
   const isFetchingMailboxLabels = useWorkspaceStore((s) => s.isFetchingMailboxLabels);
@@ -74,6 +76,7 @@ export function ProjectDetailPage() {
   const [userRightWidth, setUserRightWidth] = useState<number | null>(null);
   const [pdfWidthOverride, setPdfWidthOverride] = useState<{ viewer: typeof pdfViewer; width: number | null } | null>(null);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [narrowPane, setNarrowPane] = useState<'chat' | 'resources'>('chat');
   const pdfIsOpen = Boolean(activePdfForViewer && pdfViewer);
   const resizeRightPane = useCallback((width: number | null) => {
     if (pdfIsOpen) setPdfWidthOverride({ viewer: pdfViewer, width });
@@ -88,7 +91,7 @@ export function ProjectDetailPage() {
     setMinRightWidth((prev) => (Math.abs(prev - w) > 2 ? w : prev));
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = splitContainerRef.current;
     if (!el) return;
     const updateWidth = () => {
@@ -98,7 +101,7 @@ export function ProjectDetailPage() {
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [activeProjectId]);
 
   const clampRightWidth = useCallback(
     (desiredWidth: number) => {
@@ -146,6 +149,9 @@ export function ProjectDetailPage() {
   }, [isDraggingSplit, clampRightWidth, resizeRightPane]);
 
   const showRightPane = Boolean((activePdfForViewer && pdfViewer) || rightTabOpen);
+  const narrow = containerWidth < minLeftWidth + minRightWidth;
+  useEffect(() => { setNarrowPane('chat'); }, [activeProjectId]);
+  useEffect(() => { if (pdfViewer) setNarrowPane('resources'); }, [pdfViewer]);
   const isPdfWide =
     Boolean(activePdfForViewer) &&
     effectiveRightWidth >= Math.min(720, containerWidth - minLeftWidth - 20);
@@ -237,12 +243,12 @@ export function ProjectDetailPage() {
   return (
     <div className="h-full flex flex-col overflow-hidden bg-[var(--bg)]">
       {/* project-page/id.header: horizontal — left outline select-box, right Tài nguyên (filled) + Cấu hình (outline) */}
-      <header className="h-[64px] shrink-0 px-6 flex items-center justify-between gap-4">
+      <header className="h-[64px] shrink-0 px-3 sm:px-6 flex items-center justify-between gap-2">
         <select
           aria-label="Chuyển dự án"
           value={project.id}
           onChange={(e) => openProjectDetail(e.target.value, rightTabOpen, null)}
-          className="h-10 max-w-[340px] px-3.5 rounded-[8px] bg-transparent border border-[var(--border)] text-[15px] leading-[22px] font-semibold text-[var(--text)] hover:border-[var(--border-hover)] cursor-pointer truncate"
+          className="h-10 min-w-0 max-w-[340px] px-3.5 rounded-[8px] bg-transparent border border-[var(--border)] text-[15px] leading-[22px] font-semibold text-[var(--text)] hover:border-[var(--border-hover)] cursor-pointer truncate"
         >
           {projects.map((p) => (
             <option key={p.id} value={p.id}>
@@ -275,7 +281,7 @@ export function ProjectDetailPage() {
           </button>
 
           {/* Tài nguyên button (archive icon: filled when resource list active, outline otherwise) */}
-          <button
+          {!narrow && <button
             type="button"
             aria-pressed={rightTabOpen && !activePdfForViewer}
             onClick={() => {
@@ -298,11 +304,12 @@ export function ProjectDetailPage() {
               <IconArchive size={18} stroke={1.75} />
             )}
             <span>Tài nguyên</span>
-          </button>
+          </button>}
 
           {/* Cấu hình button (adjustments icon, outline) */}
           <button
             type="button"
+            aria-label="Cấu hình dự án"
             onClick={() => setConfigOpen(true)}
             className="h-10 px-4 rounded-[8px] bg-transparent border border-[var(--border)] text-[14px] leading-[20px] font-semibold text-[var(--text-body)] hover:border-[var(--border-hover)] hover:text-[var(--text)] transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
@@ -311,29 +318,48 @@ export function ProjectDetailPage() {
             ) : (
               <IconAdjustments size={18} stroke={1.75} />
             )}
-            <span>Cấu hình</span>
+            <span className="hidden sm:inline">Cấu hình</span>
           </button>
         </div>
       </header>
 
       <div className="h-px w-full bg-[var(--divider)] shrink-0" />
+      {narrow && <div role="group" aria-label="Khung làm việc" className="flex shrink-0 gap-2 px-3 py-2">
+        {(['chat', 'resources'] as const).map((pane) => <button type="button" key={pane} aria-pressed={pane === narrowPane}
+          onClick={() => setNarrowPane(pane)}
+          className={`h-8 rounded-[8px] px-3 text-sm font-semibold ${pane === narrowPane ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)]' : 'hover:bg-[var(--surface-control)]'}`}>
+          {pane === 'chat' ? 'Chat' : 'Tài nguyên'}
+        </button>)}
+      </div>}
 
       {/* Split Workspace: content-left-tab + hover-revealed drag handle + (PdfViewerPanel OR content-right-tab) */}
       <div ref={splitContainerRef} className="flex-1 min-h-0 flex overflow-hidden relative">
         <div
-          className="flex-1 h-full flex overflow-hidden"
-          style={{ minWidth: showRightPane ? `${minLeftWidth}px` : 0 }}
+          className={`flex-1 h-full flex-col overflow-hidden ${narrow && narrowPane !== 'chat' ? 'hidden' : 'flex'}`}
+          style={{ minWidth: showRightPane && !narrow ? `${minLeftWidth}px` : 0 }}
         >
-          <ChatPanel project={project} onMeasureMinWidth={handleMeasureLeftMin} />
+          {sectionLoads?.sessions === 'error' && <div role="status" className="shrink-0 px-4 py-2 text-sm text-[var(--warning-fg)]">
+            Chưa tải được lịch sử chat.{' '}<button type="button" className="underline" onClick={() => void loadProjectSection(project.id, 'sessions')}>Thử lại</button>
+          </div>}
+          <div className="min-h-0 flex-1"><ChatPanel project={project} onMeasureMinWidth={handleMeasureLeftMin} /></div>
         </div>
 
-        {showRightPane && (
+        {(narrow || showRightPane) && (
           <>
             {/* Hover-revealed split resize handle between left and right sidebars */}
-            <div
+            {!narrow && <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="Kéo để thay đổi chiều rộng khung Tài nguyên và Hội thoại"
+              aria-label="Chiều rộng khung hội thoại"
+              aria-valuemin={Math.round(minLeftWidth / containerWidth * 100)}
+              aria-valuemax={Math.round((containerWidth - minRightWidth) / containerWidth * 100)}
+              aria-valuenow={Math.round((containerWidth - effectiveRightWidth) / containerWidth * 100)}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                const widths = { ArrowLeft: effectiveRightWidth + 24, ArrowRight: effectiveRightWidth - 24, Home: containerWidth, End: 0 };
+                const width = widths[event.key as keyof typeof widths];
+                if (typeof width === 'number') { event.preventDefault(); resizeRightPane(clampRightWidth(width)); }
+              }}
               title="Kéo để chỉnh chiều rộng (nhấp đúp để về kích thước mặc định)"
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -358,11 +384,11 @@ export function ProjectDetailPage() {
                     : 'opacity-0 group-hover:opacity-100 bg-[#FCA311]'
                 }`}
               />
-            </div>
+            </div>}
 
             <div
-              className="h-full shrink-0 overflow-hidden"
-              style={{
+              className={`h-full shrink-0 flex-col overflow-hidden ${narrow ? (narrowPane === 'resources' ? 'flex w-full' : 'hidden') : 'flex'}`}
+              style={narrow ? undefined : {
                 width: `${effectiveRightWidth}px`,
                 minWidth: `${Math.min(minRightWidth, effectiveRightWidth)}px`,
               }}
@@ -371,11 +397,17 @@ export function ProjectDetailPage() {
                 <PdfViewerPanel
                   pdf={activePdfForViewer}
                   viewerState={pdfViewer}
-                  isWide={isPdfWide}
-                  onToggleWide={handleTogglePdfWide}
+                  isWide={!narrow && isPdfWide}
+                  onToggleWide={narrow ? undefined : handleTogglePdfWide}
                 />
               ) : (
-                <ResourcePanel project={project} onMeasureMinWidth={handleMeasureRightMin} />
+                <>
+                  {sectionLoads?.resources === 'error' && <div role="status" className="shrink-0 px-4 py-2 text-sm text-[var(--warning-fg)]">
+                    Chưa tải được tài nguyên.{' '}<button type="button" className="underline" onClick={() => void loadProjectSection(project.id, 'resources')}>Thử lại</button>
+                  </div>}
+                  <div className="min-h-0 flex-1"><ResourcePanel project={project} onMeasureMinWidth={handleMeasureRightMin}
+                    loading={sectionLoads?.resources === 'loading'} loadFailed={sectionLoads?.resources === 'error'} /></div>
+                </>
               )}
             </div>
           </>

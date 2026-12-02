@@ -36,6 +36,7 @@ export async function streamChat(projectId: string, sessionId: string | null, me
       ...jsonRequest('POST', {
         message, session_id: sessionId, resource_ids: resourceIds, model_id: modelId,
         tools: attachments.tools, recipient_emails: attachments.recipientEmails,
+        mentioned_resource_ids: attachments.resourceIds,
         all_project_members: attachments.allProjectMembers, inline_references: attachments.inlineReferences,
       }),
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, signal: controller.signal,

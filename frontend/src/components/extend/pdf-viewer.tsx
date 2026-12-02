@@ -160,6 +160,7 @@ export type PDFViewerProps = {
   renderPageOverlay?: (props: PDFViewerPageOverlayProps) => React.ReactNode
   onActivePageChange?: (pageNumber: number) => void
   onDocumentLoadSuccess?: (numPages: number) => void
+  onEngineError?: () => void
   onPdfUpload?: (file: File) => void
   onPagePointerDown?: (
     event: React.PointerEvent<HTMLDivElement>,
@@ -444,6 +445,14 @@ function getVisibleThumbnailItems({
     Math.min(items.length, end + buffer)
   )
 }
+export function PDFViewerPageSkeleton() {
+  return (
+    <div aria-hidden="true" className="flex min-h-0 min-w-0 flex-1 justify-center overflow-hidden p-4">
+      <div className="skeleton-block aspect-[1/1.414] w-full max-w-[600px] self-start" />
+    </div>
+  )
+}
+
 function PDFViewerLoadingSkeleton({
   sidebarOpen,
   sidebarInline,
@@ -452,16 +461,14 @@ function PDFViewerLoadingSkeleton({
   sidebarInline: boolean
 }) {
   return (
-    <div className="absolute inset-0 z-20 flex bg-muted/30">
+    <div role="status" aria-label="Đang tải PDF" aria-busy="true" className="absolute inset-0 z-20 flex bg-background">
       {sidebarOpen ? (
         <DocumentViewerSidebarSkeleton
           className={THUMBNAIL_SIDEBAR_WIDTH_CLASS}
           inline={sidebarInline}
         />
       ) : null}
-      <div className="grid min-w-0 flex-1 place-items-center">
-        <InlineSpinner className="size-4" />
-      </div>
+      <PDFViewerPageSkeleton />
     </div>
   )
 }
@@ -471,6 +478,7 @@ function PDFViewerFallbackShell({
   className,
   defaultZoom,
   errorMessage = "Unable to load the PDF preview.",
+  errorAction,
   showDownload,
   showRotateControls,
   showThemeToggle,
@@ -485,6 +493,7 @@ function PDFViewerFallbackShell({
   className?: string
   defaultZoom: PDFViewerZoomLevel
   errorMessage?: string
+  errorAction?: React.ReactNode
   showDownload: boolean
   showRotateControls: boolean
   showThemeToggle: boolean
@@ -548,7 +557,10 @@ function PDFViewerFallbackShell({
         ) : null}
         {state === "error" ? (
           <div className="absolute inset-0 z-20 grid place-items-center bg-background p-6 text-sm text-muted-foreground">
-            {errorMessage}
+            <div className="space-y-3 text-center">
+              <p role="alert">{errorMessage}</p>
+              {errorAction}
+            </div>
           </div>
         ) : null}
         {state === "empty" ? (
@@ -2718,6 +2730,7 @@ export const PDFViewer = React.forwardRef<PDFViewerHandle, PDFViewerProps>(
       renderPageOverlay,
       onActivePageChange,
       onDocumentLoadSuccess,
+      onEngineError,
       onPdfUpload,
       onPagePointerDown,
       onPagePointerMove,
@@ -2738,6 +2751,12 @@ export const PDFViewer = React.forwardRef<PDFViewerHandle, PDFViewerProps>(
       onThemeChange?.(nextTheme)
     }, [controlledTheme, onThemeChange, resolvedTheme])
     const { engine, error: engineError } = useSharedPdfEngine()
+    React.useEffect(() => {
+      if (engineError) {
+        console.warn("PDF engine initialization failed", engineError)
+        onEngineError?.()
+      }
+    }, [engineError, onEngineError])
     const [uploadedPdfFile, setUploadedPdfFile] = React.useState<{
       src: string | undefined
       url: string | null
@@ -2807,7 +2826,8 @@ export const PDFViewer = React.forwardRef<PDFViewerHandle, PDFViewerProps>(
           <PDFViewerFallbackShell
             className={className}
             defaultZoom={defaultZoom}
-            errorMessage="Unable to load the PDF engine."
+            errorMessage="Chưa mở được bộ đọc PDF. Tải lại trang để dùng phiên bản mới nhất."
+            errorAction={<Button type="button" variant="outline" onClick={() => window.location.reload()}>Tải lại trang</Button>}
             showDownload={showDownload}
             showRotateControls={showRotateControls}
             showThemeToggle={showThemeToggle}

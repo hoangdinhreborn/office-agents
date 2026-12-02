@@ -36,12 +36,19 @@ import type {
   ToolbarTab,
 } from '../types/workspace';
 
+type WorkspaceLoad = 'loading' | 'ready' | 'error';
+type ProjectSection = 'resources' | 'sessions';
+
 interface WorkspaceState {
   isLoadingProjects: boolean;
   workspaceLoaded: boolean;
   workspaceError: string | null;
+  providerLoad: WorkspaceLoad;
+  projectLoads: Record<string, Partial<Record<ProjectSection, WorkspaceLoad>>>;
   currentUser: { name: string; email: string; role: string; avatarUrl: string };
   initializeWorkspace: () => Promise<void>;
+  loadWorkspaceProviders: () => Promise<void>;
+  loadProjectSection: (projectId: string, section: ProjectSection) => Promise<void>;
   refreshCalendarData: (projectId: string) => Promise<void>;
 
   // Navigation & shell state
@@ -219,30 +226,72 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingProjects: false,
   workspaceLoaded: false,
   workspaceError: null,
+  providerLoad: 'loading',
+  projectLoads: {},
   currentUser: { name: 'Chủ máy', email: '', role: 'Chủ máy', avatarUrl: '' },
   initializeWorkspace: async () => {
     if (get().isLoadingProjects) return;
     set({ isLoadingProjects: true, workspaceError: null });
     try {
-      const [projects, providerSettings] = await Promise.all([workspaceApi.listProjects(), llmApi.loadProviderSettings()]);
-      set(providerSettings);
-      const loaded = await Promise.all(projects.map(async (project) => {
-        const [resources, sessions, sends] = await Promise.all([
-          workspaceApi.loadResources(project.id), workspaceApi.loadSessions(project.id), emailReplyApi.loadReplySends(project.id),
-        ]);
-        return { project: { ...project, ...resources }, sessions, sends };
-      }));
-      set({ projects: loaded.map((p) => p.project), chatSessions: loaded.flatMap((p) => p.sessions),
-        sentMails: loaded.flatMap((p) => p.sends.filter((mail) => mail.status === 'sent')),
+      const projects = await workspaceApi.listProjects();
+      set((state) => ({
+        projects: projects.map((project) => {
+          const previous = state.projects.find((item) => item.id === project.id);
+          return previous ? { ...project, resources: previous.resources, dailyOverview: previous.dailyOverview } : project;
+        }),
+        chatSessions: state.chatSessions.filter((session) => projects.some((project) => project.id === session.projectId)),
         workspaceLoaded: true, isLoadingProjects: false,
+        projectLoads: Object.fromEntries(projects.map((project) => [project.id, { resources: 'loading', sessions: 'loading' }])),
         mailboxLabels: projects.flatMap((p) => p.config.mailLabelId ? [{ id: p.config.mailLabelId, name: p.config.mailLabelName || '', source: 'gmail' as const }] : []),
-      });
-      const account = await workspaceApi.loadAccount().catch(() => null);
-      if (account) set({ currentUser: account });
-      const email = await workspaceApi.loadGmailEmail().catch(() => null);
-      if (email) set((state) => ({ currentUser: { ...state.currentUser, email } }));
+      }));
+      const loadIdentity = async () => {
+        const [account, email] = await Promise.all([
+          workspaceApi.loadAccount().catch(() => null), workspaceApi.loadGmailEmail().catch(() => null),
+        ]);
+        if (account || email) set((state) => ({ currentUser: { ...state.currentUser, ...account, ...(email ? { email } : {}) } }));
+      };
+      await Promise.all([
+        get().loadWorkspaceProviders(), loadIdentity(),
+        ...projects.flatMap(({ id }) => [get().loadProjectSection(id, 'resources'), get().loadProjectSection(id, 'sessions')]),
+      ]);
     } catch (error) {
-      set({ isLoadingProjects: false, workspaceError: describeError(error) });
+      console.error('Project list failed to load', error);
+      set({ isLoadingProjects: false, workspaceError: 'Chưa tải được danh sách dự án.' });
+    }
+  },
+  loadWorkspaceProviders: async () => {
+    set({ providerLoad: 'loading' });
+    try { set({ ...await llmApi.loadProviderSettings(), providerLoad: 'ready' }); }
+    catch (error) { console.error('Model settings failed to load', error); set({ providerLoad: 'error' }); }
+  },
+  loadProjectSection: async (projectId, section) => {
+    const updateStatus = (status: WorkspaceLoad) => set((state) => state.projects.some((project) => project.id === projectId)
+      ? { projectLoads: { ...state.projectLoads, [projectId]: { ...state.projectLoads[projectId], [section]: status } } } : state);
+    updateStatus('loading');
+    try {
+      if (section === 'resources') {
+        const incoming = await workspaceApi.loadResources(projectId);
+        set((state) => ({ projects: state.projects.map((project) => project.id === projectId
+          ? { ...project, ...incoming, resources: preserveSelection(project.resources, incoming.resources) } : project) }));
+      } else {
+        const incoming = await workspaceApi.loadSessions(projectId);
+        set((state) => {
+          if (!state.projects.some((project) => project.id === projectId)) return state;
+          const refreshed = new Map(incoming.map((session) => [session.id, session]));
+          for (const current of state.chatSessions) {
+            if (current.projectId !== projectId) continue;
+            const latest = refreshed.get(current.id);
+            if (current.isLocal || current.messages.some((message) => message.streamStatus === 'streaming') || (latest && current.updatedAt > latest.updatedAt)) {
+              refreshed.set(current.id, current);
+            }
+          }
+          return { chatSessions: [...state.chatSessions.filter((session) => session.projectId !== projectId), ...refreshed.values()] };
+        });
+      }
+      updateStatus('ready');
+    } catch (error) {
+      console.error('Project section failed to load', { projectId, section, error });
+      updateStatus('error');
     }
   },
   refreshCalendarData: async (projectId) => {
@@ -789,7 +838,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const project = state.projects.find((p) => p.id === state.activeProjectId);
     if (!project) return false;
     if (!state.selectedModelId) { get().addToast('warning', 'Hãy lưu provider và chọn model trước khi chat.'); return false; }
-    const resourceIds = project.resources.filter((r) => r.selected).map((r) => r.id);
+    const availableIds = new Set(project.resources.flatMap((resource) => resource.type === 'mail'
+      ? [resource.id, ...(resource.attachedPdfs || []).map((pdf) => pdf.id)] : [resource.id]));
+    const mentionedIds = (attachments?.resourceIds || []).filter((id) => availableIds.has(id));
+    const resourceIds = [...new Set([...mentionedIds, ...project.resources.filter((r) => r.selected).map((r) => r.id)])];
     if (resourceIds.length > 30) {
       get().addToast('warning', 'Một lượt chat hỗ trợ tối đa 30 tài nguyên. Hãy bỏ bớt tài nguyên đã chọn.');
       return false;
@@ -826,7 +878,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               calendarDrafts: (event.calendar_data?.drafts || []).map(calendarApi.toCalendarDraftItem),
               emailDraft: event.email_draft ?? undefined }));
           }
-        }, attachments);
+        }, { ...attachments, resourceIds: mentionedIds });
       if (!savedSessionId) throw new Error('Chưa nhận được định danh phiên đã lưu.');
       const realId = savedSessionId;
       set((current) => ({ chatSessions: current.chatSessions.map((s) => s.id === localId ? { ...s, id: realId, isLocal: false } : s),

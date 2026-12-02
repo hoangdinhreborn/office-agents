@@ -176,13 +176,20 @@ def _pages(raw: list) -> list[tuple[int, str]]:
             and item["page_number"] > 0 and isinstance(item.get("text"), str)]
 
 
+def mail_pdf_reference(resource_id: str) -> tuple[str, int] | None:
+    match = re.fullmatch(r"(.+):pdf:([0-9]{1,6})", resource_id)
+    return (match[1], int(match[2])) if match else None
+
+
 def _sources(db: Session, project_id: str, ids: list[str]) -> list[Source]:
     if len(ids) > 30:
         raise HTTPException(422, "Chỉ chọn tối đa 30 tài nguyên cho một lượt chat.")
     sources = []
     for resource_id in dict.fromkeys(ids):
         doc = owned_query(db, DocumentRecord, project_id).filter_by(id=resource_id).first()
-        mail = None if doc else owned_query(db, EmailProcessedRecord, project_id).filter_by(id=resource_id).first()
+        attachment = None if doc else mail_pdf_reference(resource_id)
+        mail_id = attachment[0] if attachment else resource_id
+        mail = None if doc else owned_query(db, EmailProcessedRecord, project_id).filter_by(id=mail_id).first()
         if not doc and not mail:
             raise HTTPException(404, "Nguồn ngữ cảnh không thuộc dự án.")
         if doc:
@@ -193,17 +200,22 @@ def _sources(db: Session, project_id: str, ids: list[str]) -> list[Source]:
             # Legacy text without page metadata is usable, but cannot invent page citations.
             sources.append(Source("", doc.filename, pages or [(None, doc.source_text or "")], "pdf", resource_id))
         else:
-            sources.append(Source("", mail.subject or "Email", [(None, "Tiêu đề: " + (mail.subject or "Email") + "\nNgười gửi: "
-                + (mail.sender_email or mail.sender or "") + "\nNgày nhận: " + (mail.received_time or "Không rõ")
-                + "\n" + (mail.body or mail.body_snippet or ""))], "email", resource_id))
+            if not attachment:
+                sources.append(Source("", mail.subject or "Email", [(None, "Tiêu đề: " + (mail.subject or "Email") + "\nNgười gửi: "
+                    + (mail.sender_email or mail.sender or "") + "\nNgày nhận: " + (mail.received_time or "Không rõ")
+                    + "\n" + (mail.body or mail.body_snippet or ""))], "email", resource_id))
             try:
                 pdfs = stored_email_pdfs(mail)
             except (ValueError, TypeError):
                 raise LLMError("Metadata PDF email đã lưu không hợp lệ; hãy đồng bộ lại tài nguyên.") from None
             if not isinstance(pdfs, list) or any(not isinstance(pdf, dict) for pdf in pdfs):
                 raise LLMError("Metadata PDF email đã lưu không hợp lệ.")
-            for pdf in pdfs:
-                sources.append(Source("", str(pdf.get("filename") or "PDF đính kèm"), _pages(pdf.get("pages") or []), "pdf", resource_id))
+            if attachment and attachment[1] >= len(pdfs):
+                raise HTTPException(404, "Không tìm thấy PDF đính kèm trong dự án.")
+            selected = [(attachment[1], pdfs[attachment[1]])] if attachment else enumerate(pdfs)
+            for index, pdf in selected:
+                sources.append(Source("", str(pdf.get("filename") or "PDF đính kèm"), _pages(pdf.get("pages") or []), "pdf", f"{mail_id}:pdf:{index}"))
+    sources = list({(source.kind, source.resource_id): source for source in sources}.values())
     if len(sources) > 80:
         raise HTTPException(422, "Quá nhiều PDF trong các email được chọn; hãy chọn ít tài nguyên hơn.")
     for index, source in enumerate(sources, 1):
@@ -237,6 +249,7 @@ CÁC TÌNH HUỐNG:
 - Yêu cầu gửi email: chuẩn bị nháp để người dùng rà soát. Với các hành động khác, giải thích bước duyệt trong giao diện. Yêu cầu lịch chỉ tạo nháp, thiếu dữ kiện thì nêu rõ, không bịa ngày/giờ.
 - Tool trả error: đọc error.code và hướng dẫn khắc phục trong result; đổi tham số/công cụ, không lặp nguyên lỗi. Validation_feedback là hướng dẫn backend đáng tin về schema/ID; previous_attempt vẫn là dữ liệu chưa xác nhận.
 - recipient_emails là các địa chỉ người nhận người dùng chọn bằng @. Khi soạn email, các địa chỉ này được đưa vào trường Đến.
+- Nguồn có mentioned=true là tài nguyên người dùng chọn bằng @ cho lượt này. Ưu tiên đọc nguồn đó khi yêu cầu nhắc đến tài nguyên đã đính kèm.
 - all_project_members=true nghĩa là người dùng đã chọn @all cho toàn bộ thành viên dự án. Backend tự điền người nhận khi tạo nháp, không cần liệt kê địa chỉ trong câu trả lời.
 - requested_tools là công cụ người dùng đã đính kèm cho lượt này. Ưu tiên gọi chúng để thực hiện request, dùng công cụ hỗ trợ khi cần. Nếu thiếu dữ kiện hoặc điều kiện để chạy công cụ đính kèm, giải thích đúng phần thiếu hoặc hỏi lại. requested_tools không thay thế yêu cầu hiện tại hay các điều kiện kiểm tra của từng công cụ.
 - Citation sai: giữ nội dung có bằng chứng, thay bằng cặp evidence_id/quote_id từ passages được trả; tuyệt đối không sửa nguồn để khớp lời đã viết, không chuyển dữ kiện nguồn sang explanation để né kiểm tra.
@@ -324,13 +337,15 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
                      history: list[dict], model: str | None, progress, emit=None,
                      editable_drafts: dict[str, tuple[int, CalendarDraft]] | None = None,
                      requested_tools: list[ChatToolName] | None = None,
-                     recipient_emails: list[str] | None = None, all_project_members: bool = False) -> ProjectChatRun:
+                     recipient_emails: list[str] | None = None, all_project_members: bool = False,
+                     mentioned_resource_ids: list[str] | None = None) -> ProjectChatRun:
     """Execute a bounded read/propose loop; caller alone persists validated output."""
     if not message.strip() or len(message) > 16000:
         raise HTTPException(422, "Tin nhắn phải có nội dung và tối đa 16.000 ký tự.")
     require_project(db, project_id)
     progress("Đang chuẩn bị tài liệu…")
     sources = _sources(db, project_id, resource_ids)
+    mentioned_ids = set(mentioned_resource_ids or []).intersection(resource_ids)
     explicit_addresses = set(re.findall(r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}", message.casefold()))
     selected_recipients = list(dict.fromkeys(
         address.casefold() for address in recipient_emails or [] if address.casefold() in explicit_addresses
@@ -365,7 +380,8 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
                 for key, (_, draft) in editable_drafts.items()
             ],
             "selected_sources": [{"source_id": source.id, "name": source.name[:80], "kind": source.kind,
-                                  "pages": len(source.pages)} for source in sources]}
+                                  "pages": len(source.pages), "mentioned": source.resource_id in mentioned_ids
+                                  or source.resource_id.rsplit(":pdf:", 1)[0] in mentioned_ids} for source in sources]}
     # Reserve transcript room for envelopes, receipts, calendar previews and one
     # corrective turn. Never retrieve data that cannot fit the next model call.
     base_chars = len(json.dumps(base, ensure_ascii=False))

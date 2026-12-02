@@ -45,6 +45,7 @@ class ChatEmailSend(ChatEmailDraft):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=16000, description="Yêu cầu từ người dùng")
     resource_ids: List[str] = Field(default_factory=list, max_length=30)
+    mentioned_resource_ids: list[str] = Field(default_factory=list, max_length=30)
     recipient_emails: list[str] = Field(default_factory=list, max_length=30)
     all_project_members: bool = False
     inline_references: list[str] = Field(default_factory=list, max_length=36)

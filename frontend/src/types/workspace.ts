@@ -278,6 +278,7 @@ export type ChatToolName = 'search_sources' | 'read_source' | 'propose_calendar_
 
 export interface ChatAttachments {
   recipientEmails?: string[];
+  resourceIds?: string[];
   tools?: ChatToolName[];
   allProjectMembers?: boolean;
   inlineReferences?: string[];

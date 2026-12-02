@@ -25,6 +25,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { resolvePdfCitationTarget } from '../data/mockPdfDocuments';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
+import { getWeekGroupKey } from '../utils/format';
 import { ApiError, apiRequest, projectPath } from '../lib/api-client';
 import { MAX_REPLY_ATTACHMENT_BYTES } from '../lib/email-reply-api';
 import { chatEmailDraftSchema } from '../lib/chat-stream';
@@ -42,12 +43,15 @@ import { ModelSettingsDialog } from './ModelSettingsDialog';
 type ComposerChoice =
   | { kind: 'recipient'; id: string; label: string; detail: string }
   | { kind: 'all'; id: 'all'; label: '@all'; detail: string }
+  | { kind: 'resource'; resourceType: 'mail' | 'pdf'; id: string; label: string; detail: string; weekKey: string }
   | { kind: 'tool'; id: ChatToolName; label: string; detail: string };
 
 const ALL_RECIPIENTS: ComposerChoice = { kind: 'all', id: 'all', label: '@all', detail: 'Tất cả thành viên dự án' };
 
 function referenceLabel(choice: ComposerChoice) {
-  return choice.kind === 'tool' ? `/${choice.label}` : choice.label;
+  if (choice.kind === 'tool') return `/${choice.label}`;
+  if (choice.kind === 'resource') return `@${choice.label}`;
+  return choice.label;
 }
 
 function renderUserMessage(text: string, references: string[] = []) {
@@ -293,18 +297,44 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
     }
     return [ALL_RECIPIENTS, ...contacts.values()];
   }, [project.members, project.resources]);
+  const resourceChoices = useMemo<ComposerChoice[]>(() => [...project.resources]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .flatMap((resource): ComposerChoice[] => {
+      const weekKey = Number.isFinite(Date.parse(resource.createdAt)) ? getWeekGroupKey(resource.createdAt).key : '';
+      if (resource.type === 'pdf') {
+        return [{ kind: 'resource', resourceType: 'pdf', id: resource.id, label: resource.fileName, detail: 'PDF', weekKey }];
+      }
+      return [
+        { kind: 'resource', resourceType: 'mail', id: resource.id, label: resource.subject || '(Không có tiêu đề)',
+          detail: resource.senderEmail ? `Email · ${resource.senderEmail}` : 'Email', weekKey },
+        ...(resource.attachedPdfs || []).map((pdf): ComposerChoice => ({
+          kind: 'resource', resourceType: 'pdf', id: pdf.id, label: pdf.fileName,
+          detail: `PDF đính kèm · ${resource.subject || 'Email'}`, weekKey,
+        })),
+      ];
+    }), [project.resources]);
   const referenceChoices = useMemo(() => new Map(
-    [...recipientChoices, ...CHAT_TOOLS].map((choice) => [`${choice.kind}:${choice.id}`, choice]),
-  ), [recipientChoices]);
-  const composerChoices = useMemo(() => {
+    [...recipientChoices, ...resourceChoices, ...CHAT_TOOLS].map((choice) => [`${choice.kind}:${choice.id}`, choice]),
+  ), [recipientChoices, resourceChoices]);
+  const composerGroups = useMemo(() => {
     if (!composerTrigger) return [];
-    const query = normalizeComposerSearch(composerTrigger.query);
-    const choices = composerTrigger.kind === 'recipient' ? recipientChoices : CHAT_TOOLS;
-    return choices.filter((choice) =>
+    const query = normalizeComposerSearch(composerTrigger.query.trim());
+    const selected = new Set(attachments.map((choice) => `${choice.kind}:${choice.id}`));
+    const filter = (choices: ComposerChoice[]) => choices.filter((choice) =>
       (!query || normalizeComposerSearch(`${choice.label} ${choice.detail}`).includes(query))
-      && !attachments.some((attached) => attached.kind === choice.kind && attached.id === choice.id)
-    ).slice(0, 10);
-  }, [attachments, composerTrigger, recipientChoices]);
+      && !selected.has(`${choice.kind}:${choice.id}`)
+    );
+    if (composerTrigger.kind === 'tool') return [{ label: 'Công cụ', choices: filter(CHAT_TOOLS), offset: 0 }];
+    const recipients = filter(recipientChoices);
+    const currentWeek = getWeekGroupKey(new Date().toISOString()).key;
+    const resources = query ? resourceChoices : resourceChoices.filter((choice) => choice.kind === 'resource' && choice.weekKey === currentWeek);
+    return [
+      { label: 'Người nhận mail', choices: recipients, offset: 0 },
+      { label: 'Tài nguyên', choices: filter(resources), offset: recipients.length,
+        empty: query ? undefined : 'Tuần này chưa có tài nguyên. Gõ để tìm trong dự án.' },
+    ];
+  }, [attachments, composerTrigger, recipientChoices, resourceChoices]);
+  const composerChoices = useMemo(() => composerGroups.flatMap((group) => group.choices), [composerGroups]);
 
   useEffect(() => {
     composerMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -444,13 +474,15 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
     if (!editor || !inputValue.trim() || isAgentResponding || !activeModel) return;
     const original = editor.innerHTML;
     const trimmed = editor.innerText.replace(/\u00a0/g, ' ').trim();
-    const group = /(?:^|\s)(@all)(?=\s|$)/i.exec(trimmed)?.[1];
+    const group = attachments.some((item) => item.kind === 'all') ? '@all'
+      : /(?:^|\s)(@all)(?=\s|$)/i.exec(inputValue)?.[1];
     editor.textContent = '';
     setInputValue('');
     setAttachments([]);
     setComposerTrigger(null);
     const sent = await sendChatMessage(trimmed, {
       recipientEmails: attachments.flatMap((item) => item.kind === 'recipient' ? [item.label] : []),
+      resourceIds: attachments.flatMap((item) => item.kind === 'resource' ? [item.id] : []),
       tools: attachments.flatMap((item) => item.kind === 'tool' ? [item.id] : []),
       allProjectMembers: Boolean(group),
       inlineReferences: [...attachments.map(referenceLabel), ...(group ? [group] : [])],
@@ -505,7 +537,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   return (
     <section
       aria-label="Khu vực hội thoại"
-      className="flex-1 min-w-0 h-full bg-[var(--bg)] flex flex-col overflow-hidden px-6 py-4"
+      className="flex-1 min-w-0 h-full bg-[var(--bg)] flex flex-col overflow-hidden px-3 py-4 sm:px-6"
     >
       {/* Top / middle viewport: either centered greeting OR messages-component */}
       {!hasMessages ? (
@@ -755,49 +787,45 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
       <div className="relative shrink-0 pt-3 max-w-[760px] w-full mx-auto">
         {composerTrigger && (
           <div className="absolute inset-x-0 bottom-full z-30 mb-1 max-w-[460px] rounded-[12px] bg-[var(--surface)] elevated-container">
-            <div className="px-3 py-2 text-[12px] font-semibold text-[var(--text-muted)]">
-              {composerTrigger.kind === 'recipient' ? 'Người nhận email' : 'Công cụ'}
-            </div>
-            <div
-              id={composerMenuId}
-              ref={composerMenuRef}
-              role="listbox"
-              aria-label={composerTrigger.kind === 'recipient' ? 'Người nhận email' : 'Công cụ'}
-              className="scroll-area grid max-h-[280px] gap-0.5 px-1.5 pb-1.5"
-            >
-              {composerChoices.map((choice, index) => (
-                <button
-                  key={choice.id}
-                  id={`${composerMenuId}-${index}`}
-                  type="button"
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={index === activeChoice}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseEnter={() => setActiveChoice(index)}
-                  onClick={() => attachComposerChoice(choice)}
-                  className={`flex min-w-0 items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left cursor-pointer ${index === activeChoice ? 'bg-[var(--surface-control)]' : ''}`}
-                >
-                  {choice.kind !== 'tool' ? <IconMail size={16} className="shrink-0 text-[var(--text-muted)]" /> : <IconTool size={16} className="shrink-0 text-[var(--text-muted)]" />}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-semibold text-[var(--text)]">{choice.label}</span>
-                    <span className="block truncate text-[12px] text-[var(--text-muted)]">{choice.detail}</span>
-                  </span>
-                </button>
+            <div id={composerMenuId} ref={composerMenuRef} role="listbox"
+              aria-label={composerTrigger.kind === 'recipient' ? 'Người nhận mail và tài nguyên' : 'Công cụ'}
+              className="scroll-area max-h-[min(22rem,55dvh)] divide-y divide-[var(--divider)]">
+              {composerGroups.map(({ label, choices, offset, empty }) => (
+                <div key={label} role="group" aria-label={label} className="min-w-0 px-1.5 pb-1.5">
+                  <div aria-hidden="true" className="px-2.5 py-2 text-[12px] font-semibold text-[var(--text-muted)]">{label}</div>
+                  {choices.length ? (
+                    <div className="grid gap-0.5">
+                      {choices.map((choice, localIndex) => {
+                        const index = offset + localIndex;
+                        const Icon = choice.kind === 'tool' ? IconTool
+                          : choice.kind === 'resource' && choice.resourceType === 'pdf' ? IconFileTypePdf : IconMail;
+                        return (
+                          <button key={`${choice.kind}:${choice.id}`} id={`${composerMenuId}-${index}`} type="button"
+                            role="option" tabIndex={-1} aria-selected={index === activeChoice}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setActiveChoice(index)}
+                            onClick={() => attachComposerChoice(choice)}
+                            className={`flex min-w-0 items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left cursor-pointer ${index === activeChoice ? 'bg-[var(--surface-control)]' : ''}`}>
+                            <Icon size={16} aria-hidden="true" className="shrink-0 text-[var(--text-muted)]" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[13px] font-semibold text-[var(--text)]">{choice.label}</span>
+                              <span className="block truncate text-[12px] text-[var(--text-muted)]">{choice.detail}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : <p role="status" className="px-2.5 pb-2 text-[13px] text-[var(--text-muted)]">{empty || 'Không có mục phù hợp.'}</p>}
+                </div>
               ))}
             </div>
-            {composerChoices.length === 0 && (
-              <p role="status" className="px-3 pb-3 text-[13px] text-[var(--text-muted)]">
-                {composerTrigger.kind === 'recipient' ? 'Không tìm thấy địa chỉ phù hợp.' : 'Không có công cụ phù hợp.'}
-              </p>
-            )}
           </div>
         )}
         <div className="rounded-[16px] bg-[var(--surface-card)] elevated-subtle px-3.5 py-2.5 flex items-end gap-2.5">
           <div className="relative flex-1 min-w-0">
             {!inputValue && !attachments.length && (
               <span aria-hidden="true" className="pointer-events-none absolute left-1 right-1 top-2 truncate text-[16px] leading-[24px] text-[var(--text-muted)]">
-                Nhập tin nhắn · @ người nhận · / công cụ
+                Nhập tin nhắn · @ người nhận hoặc tài nguyên · / công cụ
               </span>
             )}
             <div
@@ -806,7 +834,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
               role="textbox"
               aria-multiline="true"
               aria-label="Nhập tin nhắn"
-              aria-placeholder="Nhập tin nhắn · @ người nhận · / công cụ"
+              aria-placeholder="Nhập tin nhắn · @ người nhận hoặc tài nguyên · / công cụ"
               aria-autocomplete="list"
               aria-controls={composerTrigger ? composerMenuId : undefined}
               aria-activedescendant={composerTrigger && composerChoices[activeChoice] ? `${composerMenuId}-${activeChoice}` : undefined}
@@ -820,7 +848,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                 document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
               }}
               onDrop={(event) => event.preventDefault()}
-              className="min-h-[40px] max-h-[184px] overflow-y-auto no-scrollbar whitespace-pre-wrap break-words py-2 px-1 text-[16px] leading-[24px] text-[var(--text)] focus:outline-none"
+              className="min-h-[40px] max-h-[184px] overflow-y-auto no-scrollbar whitespace-pre-wrap break-words py-2 px-1 text-[16px] leading-[24px] text-[var(--text)]"
             />
           </div>
 
@@ -831,7 +859,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
               type="button"
               aria-expanded={modelPopoverOpen}
               onClick={() => setModelPopoverOpen((v) => !v)}
-              className="h-9 px-3 rounded-[8px] bg-transparent border border-[var(--border)] text-[13px] leading-[18px] font-semibold text-[var(--text-body)] hover:border-[var(--border-hover)] hover:text-[var(--text)] transition-colors whitespace-nowrap cursor-pointer"
+              className="h-9 max-w-[110px] truncate px-3 rounded-[8px] bg-transparent border border-[var(--border)] text-[13px] leading-[18px] font-semibold text-[var(--text-body)] hover:border-[var(--border-hover)] hover:text-[var(--text)] transition-colors whitespace-nowrap cursor-pointer sm:max-w-[200px]"
             >
               {activeModel?.name || 'Chọn mô hình'}
             </button>
@@ -840,7 +868,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
               <div
                 role="dialog"
                 aria-label="Chọn mô hình cục bộ"
-                className="absolute right-0 bottom-12 w-[300px] rounded-[12px] bg-[var(--surface)] elevated-container z-30 flex flex-col max-h-[340px]"
+                className="absolute right-0 bottom-12 w-[min(300px,calc(100vw-5rem))] rounded-[12px] bg-[var(--surface)] elevated-container z-30 flex flex-col max-h-[340px]"
               >
                 {/* popover header: left "Mô hình", right settings-2 icon */}
                 <div className="flex items-center justify-between px-4 py-3 shrink-0">

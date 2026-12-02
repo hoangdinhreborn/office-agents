@@ -9,6 +9,8 @@ from threading import RLock
 from functools import wraps
 
 from fastapi import HTTPException
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from icalendar import Alarm, Calendar, Event, Timezone, TimezoneStandard, vRecur
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -196,7 +198,20 @@ def conflicts(db: Session, draft: CalendarDraft, exclude_event: CalendarRecord |
     start, end = draft.time_range()
     try:
         cloud = google_calendar.list_events_range(start, end)
+    except PermissionError:
+        raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+    except RefreshError as exc:
+        if not exc.retryable:
+            raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+        logger.warning("Temporary Google Calendar token refresh failure")
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
+    except HttpError as exc:
+        if exc.resp.status == 401:
+            raise HTTPException(401, "Phiên Google Calendar đã hết hạn. Hãy kết nối lại Google.") from None
+        logger.warning("Google Calendar conflict check failed: HTTP %s", exc.resp.status)
+        raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
     except Exception:
+        logger.warning("Google Calendar conflict check failed", exc_info=True)
         raise HTTPException(503, "Chưa kiểm tra được lịch Google.") from None
     result = []
     for item in cloud:

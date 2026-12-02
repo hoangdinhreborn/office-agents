@@ -3,12 +3,12 @@ import {
   IconArrowsMinimize,
   IconBookmarkFilled,
   IconFileTypePdf,
-  IconLoader2,
   IconX,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PDFViewer,
+  PDFViewerPageSkeleton,
   type PDFViewerHandle,
   type CitationFocusResult,
   type PDFViewerPageOverlayProps,
@@ -54,6 +54,8 @@ export function PdfViewerPanel({
   const [bundle, setBundle] = useState<GeneratedPdfBundle | null>(null);
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [loadedNumPages, setLoadedNumPages] = useState<number>(0);
+  const [engineUnavailable, setEngineUnavailable] = useState(false);
+  const markEngineUnavailable = useCallback(() => setEngineUnavailable(true), []);
   const [citationStatus, setCitationStatus] = useState<CitationFocusResult | 'searching' | null>(null);
   const isGeneratedReport = pdf.id === MAIL_OVERVIEW_REPORT_ID || pdf.id.startsWith(`${MAIL_OVERVIEW_REPORT_ID}::`);
   const reportContentKey = isGeneratedReport ? JSON.stringify(pdf.pages) : '';
@@ -279,6 +281,8 @@ export function PdfViewerPanel({
         <div role="status" aria-live="polite" className="shrink-0 px-4 py-2 text-[12px] text-[var(--text-muted)] border-b border-[var(--divider)]">
           {!viewerState.citationQuote
             ? 'Trích dẫn cũ chỉ lưu số trang, chưa có đoạn nguyên văn để định vị. Tạo lại câu trả lời để có trích dẫn chính xác.'
+            : engineUnavailable || bundleError
+              ? 'Chưa thể định vị trích dẫn vì chưa mở được PDF.'
             : citationStatus === 'searching' || !citationStatus
               ? 'Đang tìm đoạn trích trong PDF…'
               : citationStatus === 'matched'
@@ -294,13 +298,18 @@ export function PdfViewerPanel({
       {/* @extend/pdf-viewer instance with native Light/Dark theme switch */}
       <div className="flex-1 min-h-0 w-full overflow-hidden">
         {bundleError ? (
-          <div className="h-full w-full flex flex-col items-center justify-center gap-2 p-6 text-center bg-[var(--bg)]">
+          <div role="alert" className="h-full w-full flex flex-col items-center justify-center gap-2 p-6 text-center bg-[var(--bg)]">
             <p className="text-[14px] font-semibold text-[var(--destroy-fg)]">{bundleError}</p>
           </div>
         ) : !bundle ? (
-          <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 p-6 text-center bg-[var(--bg)]">
-            <IconLoader2 size={24} className="animate-spin text-[var(--text-muted)]" />
-            <p className="text-[13px] text-[var(--text-muted)]">Đang tải PDF gốc và bộ đọc...</p>
+          <div role="status" aria-label="Đang tải PDF" aria-busy="true" className="h-full w-full flex flex-col bg-[var(--bg)]">
+            <div aria-hidden="true" className="flex h-12 shrink-0 items-center gap-2 px-3">
+              <span className="skeleton-block size-8" />
+              <span className="skeleton-block h-8 w-20" />
+              <span className="skeleton-block ml-auto size-8" />
+              <span className="skeleton-block size-8" />
+            </div>
+            <PDFViewerPageSkeleton />
           </div>
         ) : (
           <PDFViewer
@@ -314,7 +323,8 @@ export function PdfViewerPanel({
             showDownload
             showRotateControls
             showUpload={false}
-            onDocumentLoadSuccess={(numPages) => setLoadedNumPages(numPages)}
+            onDocumentLoadSuccess={(numPages) => { setEngineUnavailable(false); setLoadedNumPages(numPages); }}
+            onEngineError={markEngineUnavailable}
             renderPageOverlay={renderPageOverlay}
           />
         )}

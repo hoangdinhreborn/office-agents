@@ -75,7 +75,9 @@ function GmailLogoIcon({ size = 20 }: { size?: number }) {
   );
 }
 
-export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps) {
+export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loadFailed = false }: ResourcePanelProps & {
+  loading?: boolean; loadFailed?: boolean;
+}) {
   const resourceSort = useWorkspaceStore((s) => s.resourceSort);
   const resourceViewMode = useWorkspaceStore((s) => s.resourceViewMode);
   const resourceInputSubTab = useWorkspaceStore((s) => s.resourceInputSubTab);
@@ -107,7 +109,7 @@ export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps
   const [relationFilter, setRelationFilter] = useState('all');
   const [urgencyFilter, setUrgencyFilter] = useState('all');
   const [sortUrgency, setSortUrgency] = useState(false);
-  const urgencyRank: Record<MailResource['urgency'], number> = { 'Khẩn cấp': 0, 'Cao': 1, 'Trung bình': 2, 'Thấp': 3 };
+  const urgencyRank: Record<NonNullable<MailResource['urgency']>, number> = { 'Khẩn cấp': 0, 'Cao': 1, 'Trung bình': 2, 'Thấp': 3 };
   const [sortOpen, setSortOpen] = useState(false);
   const [collapsedWeeks, setCollapsedWeeks] = useState<Record<string, boolean>>({});
   const sortRef = useRef<HTMLDivElement>(null);
@@ -149,8 +151,8 @@ export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps
 
     list.sort((a, b) => {
       if (sortUrgency) {
-        const delta = (a.type === 'mail' ? urgencyRank[a.urgency] ?? 4 : 5) -
-          (b.type === 'mail' ? urgencyRank[b.urgency] ?? 4 : 5);
+        const delta = (a.type === 'mail' ? (a.urgency ? urgencyRank[a.urgency] : 4) : 5) -
+          (b.type === 'mail' ? (b.urgency ? urgencyRank[b.urgency] : 4) : 5);
         if (delta) return delta;
       }
       switch (resourceSort) {
@@ -423,7 +425,7 @@ export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps
         </div>
 
         {/* tool-component: horizontal — left switch-button, right arrows-sort + global layout-bottombar + select-all checkbox */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {/* switch-button: Mặc định | Tuần | Đầu vào */}
           <div
             ref={toolLeftRef}
@@ -575,7 +577,7 @@ export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps
         </div>
       )}
       {/* content-right-tab.content (scroll enable) */}
-      <div className="flex-1 min-h-0 scroll-area p-4">
+      <div aria-busy={loading || isSyncingMail} className="flex-1 min-h-0 scroll-area p-4">
         {isSyncingMail && <div role="status" className="flex flex-col gap-2 mb-3">
           <p className="text-[12px] text-[var(--text-muted)]">Đang đồng bộ · thư đang chờ hiện xám, thư xử lý xong cập nhật ngay.</p>
           {!project.resources.some((r) => r.type === 'mail' && (r.processingStatus === 'queued' || r.processingStatus === 'processing')) &&
@@ -583,7 +585,14 @@ export function ResourcePanel({ project, onMeasureMinWidth }: ResourcePanelProps
               <div className="size-8 rounded bg-[var(--surface-control)]" /><div className="flex-1 flex flex-col gap-2"><div className="h-3 w-2/3 rounded bg-[var(--surface-control)]" /><div className="h-2.5 w-1/2 rounded bg-[var(--surface-control)]" /></div>
             </div>)}
         </div>}
-        {project.resources.length === 0 ? (isSyncingMail ? null : (
+        {project.resources.length === 0 ? (loading ? (
+          <div role="status" aria-label="Đang tải tài nguyên" className="flex flex-col gap-2">
+            {[0, 1].map((index) => <div key={index} aria-hidden="true" className="flex min-h-[72px] items-center gap-3 p-3">
+              <span className="skeleton-block size-8" />
+              <div className="flex flex-1 flex-col gap-2"><span className="skeleton-block h-4 w-2/3" /><span className="skeleton-block h-3 w-1/2" /></div>
+            </div>)}
+          </div>
+        ) : isSyncingMail || loadFailed ? null : (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center gap-3 px-4">
             <p className="text-[16px] leading-[24px] font-semibold text-[var(--text)]">
               Chưa có tài nguyên nào
