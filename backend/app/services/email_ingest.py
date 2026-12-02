@@ -12,6 +12,7 @@ from app.database.models import EmailProcessedRecord, ProjectMemberRecord, Proje
 from app.integrations.gmail import gmail_service
 from app.schemas.email import EmailMessage
 from app.services.email_analysis import analyze_email_context
+from app.services.llm_settings import LLMError
 from app.services.projects import require_project
 
 logger = logging.getLogger(__name__)
@@ -149,10 +150,11 @@ def retry_email_analysis(db: Session, record: EmailProcessedRecord):
     try:
         _extract_saved_pdfs(db, record)
         _analyze_saved_record(db, record)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         record.status = "error"
-        record.error_message = "Phân tích lại thất bại. Kiểm tra PDF/OCR và provider; nội dung đã lưu được giữ nguyên. Chưa gửi thư hoặc tạo lịch."
+        detail = str(exc) if isinstance(exc, LLMError) else "Kiểm tra PDF/OCR và provider."
+        record.error_message = f"Phân tích lại thất bại. {detail} Nội dung đã lưu được giữ nguyên. Chưa gửi thư hoặc tạo lịch."
         db.commit()
         raise RuntimeError(record.error_message) from None
     return email_payload(record)
@@ -204,11 +206,12 @@ def _process_queued(db: Session, record: EmailProcessedRecord):
     try:
         _extract_saved_pdfs(db, record)
         _analyze_saved_record(db, record)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         record.status = "error"
         record.processing_stage = "Phân tích thất bại"
-        record.error_message = "Không hoàn tất phân tích email/PDF. Nội dung đã nhận được giữ lại; chưa tạo lịch hoặc gửi thư."
+        detail = f" {exc}" if isinstance(exc, LLMError) else ""
+        record.error_message = f"Không hoàn tất phân tích email/PDF.{detail} Nội dung đã nhận được giữ lại; chưa tạo lịch hoặc gửi thư."
         db.commit()
         logger.warning("Email processing failed project_id=%s resource_id=%s", record.project_id, record.id)
         raise
