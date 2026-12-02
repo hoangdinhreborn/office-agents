@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as MultipartUpload
 
 from app.services.projects import owned_query, project_scope, require_project
+from app.services.secret_box import ProjectRedactor, clip_tokenized
 from app.services.chat_runtime import mail_pdf_reference, run_project_chat
 from app.services.calendar_workflow import ACTIVE, add_drafts, draft_payload, update_draft
 from app.services.email_reply import chat_email_view, check_chat_email, read_mail_uploads, send_chat_email
@@ -311,6 +312,12 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
             raise HTTPException(404, "Không tìm thấy phiên trò chuyện trong dự án.")
     else:
         session = None
+    redact = ProjectRedactor(db, project_id)
+    clean_message = redact.chat_message(request.message.strip())
+    masked_addresses = [
+        address for address in re.findall(r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}", request.message.casefold())
+        if redact(address) != address
+    ]
     started, steps = time.perf_counter(), []
     def progress(text):
         steps.append(text)
@@ -332,9 +339,9 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
                 logger.warning("Invalid saved calendar draft %s", draft.id)
     run = run_project_chat(
         db=db, project_id=project_id, resource_ids=request.resource_ids,
-        message=request.message.strip(), history=history, model=request.model_id,
+        message=clean_message, history=history, model=request.model_id,
         progress=progress, emit=emit, editable_drafts=editable_drafts, requested_tools=request.tools,
-        recipient_emails=request.recipient_emails,
+        recipient_emails=list(dict.fromkeys(request.recipient_emails + masked_addresses))[:30],
         mentioned_resource_ids=request.mentioned_resource_ids,
         all_project_members=request.all_project_members and bool(re.search(r"(?<!\S)@all(?=\s|$)", request.message, re.IGNORECASE)),
     )
@@ -349,7 +356,7 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         if session is None:
             raise HTTPException(409, "Phiên trò chuyện đã bị xóa trong lúc trả lời; chưa lưu tin nhắn mới.")
     if session is None:
-        session = ChatSessionRecord(project_id=project_id, title=request.message.strip()[:80])
+        session = ChatSessionRecord(project_id=project_id, title=clip_tokenized(clean_message, 80))
         db.add(session)
         db.flush()
     resource_id = request.resource_ids[0] if len(set(request.resource_ids)) == 1 else None
@@ -364,10 +371,10 @@ def project_chat(request: ChatRequest, project_id: str, db: Session, emit=None) 
         drafts.append(draft)
     assistant_message_id = str(uuid.uuid4())
     inline_references = list(dict.fromkeys(
-        value for value in request.inline_references if 0 < len(value) <= 512 and value in request.message
+        redact.chat_message(value) for value in request.inline_references if 0 < len(value) <= 512 and value in request.message
     ))
     db.add_all([
-        ChatMessageRecord(session_id=session.id, role="user", content=request.message.strip(),
+        ChatMessageRecord(session_id=session.id, role="user", content=clean_message,
                           metadata_json=json.dumps({"inline_references": inline_references}, ensure_ascii=False) if inline_references else None),
         ChatMessageRecord(id=assistant_message_id, session_id=session.id, role="ai", content=result.content, thinking_process=result.thought,
                           agents_invoked_json=json.dumps(["PROJECT_CHAT_RUNTIME"] + (["CALENDAR_AGENT"] if drafts else [])),

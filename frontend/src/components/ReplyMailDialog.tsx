@@ -16,6 +16,7 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { detokenizeEmailBody, detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import type {
   PdfResource,
   Project,
@@ -218,6 +219,7 @@ export function ReplyMailDialog({
   solutionIndex,
 }: ReplyMailDialogProps) {
   const sendSolutionReplyMail = useWorkspaceStore((s) => s.sendSolutionReplyMail);
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
   const selectedModelId = useWorkspaceStore((s) => s.selectedModelId);
 
   const [toEmails, setToEmails] = useState<string[]>([]);
@@ -229,9 +231,11 @@ export function ReplyMailDialog({
   const [recipientError, setRecipientError] = useState<string | null>(null);
   const [saveNewEmailsToProject, setSaveNewEmailsToProject] = useState(true);
 
-  const [subject, setSubject] = useState('');
+  const [subjectInput, setSubject] = useState('');
+  const subject = detokenizeText(subjectInput, secrets);
   const [editorBody, setEditorBody] = useState<EmailBody>({ text: '' });
-  const body = editorBody.text;
+  const visibleBody = detokenizeEmailBody(editorBody, secrets);
+  const body = visibleBody.text;
 
   // Smart suggested slots + multi-file & multi-link lists
   const [suggestedSlots, setSuggestedSlots] = useState<SuggestedSlot[]>([]);
@@ -560,7 +564,7 @@ export function ReplyMailDialog({
       const result = await sendSolutionReplyMail({
         requestId: requestIdRef.current, pendingSendId: pendingSendId || undefined,
         projectId: project.id, resourceId: resource.id, solutionId: solution.id,
-        toEmails, ccEmails, subject, body, bodyHtml: editorBody.html || plainEmailHtml(body), files, links, saveNewEmailsToProject,
+        toEmails, ccEmails, subject, body, bodyHtml: visibleBody.html || plainEmailHtml(body), files, links, saveNewEmailsToProject,
       });
       if (!result.ok) {
         setFormError(result.error || 'Không thể xác nhận gửi email.');
@@ -603,7 +607,7 @@ export function ReplyMailDialog({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-9 h-9 rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border)]/60 flex items-center justify-center text-[var(--accent-ink)] shrink-0">
+            <span className="w-9 h-9 rounded-[10px] bg-[var(--surface-recessed)] flex items-center justify-center text-[var(--accent-ink)] shrink-0">
               <IconMailPlus size={19} stroke={1.75} />
             </span>
             <div className="min-w-0 flex flex-col">
@@ -624,16 +628,17 @@ export function ReplyMailDialog({
             aria-label="Đóng hộp thoại soạn email"
             disabled={isSending}
             onClick={onClose}
-            className="w-9 h-9 flex items-center justify-center rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            className="size-9 shrink-0 p-0 flex items-center justify-center rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors cursor-pointer"
           >
-            <IconX size={20} stroke={1.75} />
+            <IconX size={20} stroke={1.75} className="shrink-0" />
           </button>
         </div>
 
         <div className="h-px w-full bg-[var(--divider)] shrink-0" />
 
         {/* Body */}
-        <fieldset disabled={isSending || isDrafting || Boolean(pendingSendId)} className="p-6 scroll-area flex-1 min-w-0 flex flex-col gap-4">
+        <div className="flex min-h-0 flex-1 flex-col px-6">
+          <fieldset disabled={isSending || isDrafting || Boolean(pendingSendId)} className="scroll-area -mx-1.5 flex min-h-0 min-w-0 flex-1 flex-col gap-4 px-1.5 py-6">
           {/* 1. Recipients: To / CC (pick from project.members or add new email) */}
           <div ref={recipientContainerRef} className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
@@ -659,7 +664,7 @@ export function ReplyMailDialog({
             </div>
 
             {/* Selected To chips */}
-            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface-recessed)]/45 p-2.5 flex flex-col gap-2">
+            <div className="rounded-[10px] bg-[var(--surface-recessed)] p-2.5 flex flex-col gap-2">
               <div className="flex items-center flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -682,7 +687,7 @@ export function ReplyMailDialog({
                     return (
                       <span
                         key={`to-${email}`}
-                        className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-[8px] bg-[var(--surface-card)] border border-[var(--border)]/70 text-[12px] leading-[16px] text-[var(--text)]"
+                        className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-[8px] bg-[var(--surface-card)] text-[12px] leading-[16px] text-[var(--text)]"
                       >
                         <span className="font-mono">{email}</span>
                         <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--surface-control)] text-[11px] font-semibold text-[var(--text-muted)]">
@@ -692,9 +697,9 @@ export function ReplyMailDialog({
                           type="button"
                           aria-label={`Gỡ ${email}`}
                           onClick={() => removeRecipient(email, 'to')}
-                          className="w-4 h-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] cursor-pointer"
+                          className="size-8 p-0 shrink-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)] cursor-pointer"
                         >
-                          <IconX size={12} stroke={2} />
+                          <IconX size={12} stroke={2} className="shrink-0" />
                         </button>
                       </span>
                     );
@@ -727,7 +732,7 @@ export function ReplyMailDialog({
                         return (
                           <span
                             key={`cc-${email}`}
-                            className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-[8px] bg-[var(--surface-card)] border border-[var(--border)]/70 text-[12px] leading-[16px] text-[var(--text)]"
+                            className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-[8px] bg-[var(--surface-card)] text-[12px] leading-[16px] text-[var(--text)]"
                           >
                             <span className="font-mono">{email}</span>
                             <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--surface-control)] text-[11px] font-semibold text-[var(--text-muted)]">
@@ -737,9 +742,9 @@ export function ReplyMailDialog({
                               type="button"
                               aria-label={`Gỡ CC ${email}`}
                               onClick={() => removeRecipient(email, 'cc')}
-                              className="w-4 h-4 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] cursor-pointer"
+                              className="size-8 p-0 shrink-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)] cursor-pointer"
                             >
-                              <IconX size={12} stroke={2} />
+                              <IconX size={12} stroke={2} className="shrink-0" />
                             </button>
                           </span>
                         );
@@ -771,7 +776,7 @@ export function ReplyMailDialog({
                       }
                     }}
                     placeholder={`Chọn từ danh sách dự án hoặc nhập email mới cho ${activeRecipientField.toUpperCase()}...`}
-                    className="flex-1 min-w-0 h-9 px-3 rounded-[8px] bg-[var(--surface)] border border-[var(--border)] text-[13px] text-[var(--text)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-hover)]"
+                    className="flex-1 min-w-0 w-full h-9 px-3 rounded-[var(--ds-radius-sm)] bg-transparent border border-[var(--border)] text-[13px] text-[var(--text)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-hover)]"
                   />
                   <button
                     type="button"
@@ -785,7 +790,7 @@ export function ReplyMailDialog({
                 </div>
 
                 {recipientPickerOpen && filteredProjectMembers.length > 0 && (
-                  <div className="absolute left-0 right-0 top-[46px] z-20 rounded-[10px] bg-[var(--surface)] border border-[var(--border)] elevated-subtle p-1.5 max-h-[168px] scroll-area flex flex-col gap-0.5">
+                  <div className="absolute left-0 right-0 top-[46px] z-20 rounded-[10px] bg-[var(--surface)] elevated-subtle p-1.5 max-h-[168px] scroll-area flex flex-col gap-0.5">
                     <span className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
                       Địa chỉ email trong dự án ({filteredProjectMembers.length})
                     </span>
@@ -823,7 +828,7 @@ export function ReplyMailDialog({
                     type="checkbox"
                     checked={saveNewEmailsToProject}
                     onChange={(e) => setSaveNewEmailsToProject(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#FCA311] cursor-pointer"
+                    className="w-3.5 h-3.5 accent-[var(--accent)] cursor-pointer"
                   />
                   <span>
                     Lưu {newlyTypedEmails.length} địa chỉ email mới vào danh sách theo dõi của dự án
@@ -852,7 +857,7 @@ export function ReplyMailDialog({
           </div>
 
           {/* 3. Smart Multi-File & Multi-Link Attachment Component */}
-          <div className="rounded-[12px] border border-[var(--border)]/70 bg-[var(--surface-recessed)]/40 p-4 flex flex-col gap-3">
+          <div className="rounded-[12px] bg-[var(--surface-recessed)] p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex flex-col">
                 <span className="text-[13px] leading-[18px] font-semibold text-[var(--text)]">
@@ -870,7 +875,7 @@ export function ReplyMailDialog({
                     setActiveFileSlotId(null);
                     fileUploadInputRef.current?.click();
                   }}
-                  className="h-8 px-2.5 rounded-[8px] bg-[var(--surface-card)] border border-[var(--border)] text-[12px] font-semibold text-[var(--text)] hover:border-[var(--border-hover)] hover:bg-[var(--surface-card-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="h-8 px-2.5 rounded-[8px] bg-transparent border border-[var(--border)] text-[12px] font-semibold text-[var(--text)] hover:border-[var(--border-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <IconUpload size={14} stroke={1.75} />
                   <span>Thêm tệp</span>
@@ -915,7 +920,7 @@ export function ReplyMailDialog({
                 {remainingSuggestedSlots.map((slot) => (
                   <div
                     key={slot.id}
-                    className="inline-flex items-center rounded-[8px] border border-dashed border-[var(--border)] bg-[var(--surface)]/70 hover:border-[var(--border-hover)] transition-colors overflow-hidden"
+                    className="inline-flex items-center rounded-[8px] border border-dashed border-[var(--border)] bg-transparent hover:border-[var(--border-hover)] transition-colors overflow-hidden"
                   >
                     <button
                       type="button"
@@ -942,9 +947,9 @@ export function ReplyMailDialog({
                       aria-label={`Bỏ qua gợi ý ${slot.label}`}
                       title="Bỏ qua gợi ý này"
                       onClick={() => dismissSlot(slot.id)}
-                      className="h-8 px-2 border-l border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-card-hover)] cursor-pointer"
+                      className="inline-flex size-8 p-0 shrink-0 items-center justify-center rounded-[var(--ds-radius-xs)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-card-hover)] cursor-pointer"
                     >
-                      <IconX size={12} stroke={2} />
+                      <IconX size={12} stroke={2} className="shrink-0" />
                     </button>
                   </div>
                 ))}
@@ -953,7 +958,7 @@ export function ReplyMailDialog({
 
             {/* Inline Project Resources Picker (multi-select PDFs from project) */}
             {resourceFilePickerOpen && (
-              <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-col gap-2">
+              <div className="rounded-[10px] bg-[var(--surface-card)] p-3 flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-semibold text-[var(--text)]">
                     Chọn tệp từ Tài nguyên dự án
@@ -966,7 +971,7 @@ export function ReplyMailDialog({
                     Xong
                   </button>
                 </div>
-                <div className="flex flex-col gap-1 max-h-[132px] scroll-area">
+                <div className="flex flex-col gap-1">
                   {projectPdfResources.map((pdf) => {
                     const checked = files.some(
                       (f) => f.source === 'resource' && f.resourceId === pdf.id
@@ -985,12 +990,12 @@ export function ReplyMailDialog({
                             type="checkbox"
                             checked={checked}
                             onChange={() => handleToggleProjectPdfAttachment(pdf)}
-                            className="w-4 h-4 accent-[#FCA311] shrink-0 cursor-pointer"
+                            className="w-4 h-4 accent-[var(--accent)] shrink-0 cursor-pointer"
                           />
                           <IconFileTypePdf
                             size={15}
                             stroke={1.75}
-                            className="text-[#E34D45] shrink-0"
+                            className="text-[var(--destroy-fg)] shrink-0"
                           />
                           <span className="text-[12px] font-semibold text-[var(--text)] truncate">
                             {pdf.fileName}
@@ -1008,7 +1013,7 @@ export function ReplyMailDialog({
 
             {/* Inline Link Composer (add Figma, Canva, GitHub Issue, Docs, etc.) */}
             {linkFormOpen && (
-              <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-col gap-2.5">
+              <div className="rounded-[10px] bg-[var(--surface-card)] p-3 flex flex-col gap-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="text"
@@ -1052,7 +1057,7 @@ export function ReplyMailDialog({
                   <button
                     type="button"
                     onClick={handleConfirmAddLink}
-                    className="h-8 px-3 rounded-[8px] bg-[#FCA311] text-[#14213D] hover:bg-[var(--accent-hover)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    className="h-8 px-3 rounded-[8px] bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <IconCheck size={14} stroke={2} />
                     <span>Gắn liên kết</span>
@@ -1067,14 +1072,14 @@ export function ReplyMailDialog({
                 {files.map((file) => (
                   <div
                     key={file.id}
-                    className="rounded-[8px] bg-[var(--surface-card)] border border-[var(--border)]/60 px-3 py-2 flex items-center justify-between gap-2.5"
+                    className="rounded-[8px] bg-[var(--surface-card)] px-3 py-2 flex items-center justify-between gap-2.5"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       {file.name.toLowerCase().endsWith('.pdf') ? (
                         <IconFileTypePdf
                           size={16}
                           stroke={1.75}
-                          className="text-[#E34D45] shrink-0"
+                          className="text-[var(--destroy-fg)] shrink-0"
                         />
                       ) : (
                         <IconFile
@@ -1096,7 +1101,7 @@ export function ReplyMailDialog({
                       onClick={() => handleRemoveFile(file.id)}
                       className="size-8 p-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
                     >
-                      <IconX size={14} stroke={2} />
+                      <IconX size={14} stroke={2} className="shrink-0" />
                     </button>
                   </div>
                 ))}
@@ -1104,7 +1109,7 @@ export function ReplyMailDialog({
                 {links.map((link) => (
                   <div
                     key={link.id}
-                    className="rounded-[8px] bg-[var(--surface-card)] border border-[var(--border)]/60 px-3 py-2 flex items-center justify-between gap-2.5"
+                    className="rounded-[8px] bg-[var(--surface-card)] px-3 py-2 flex items-center justify-between gap-2.5"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <IconLink
@@ -1127,7 +1132,7 @@ export function ReplyMailDialog({
                       onClick={() => handleRemoveLink(link.id)}
                       className="size-8 p-0 rounded-[var(--ds-radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg-hover)] shrink-0 transition-colors cursor-pointer"
                     >
-                      <IconX size={14} stroke={2} />
+                      <IconX size={14} stroke={2} className="shrink-0" />
                     </button>
                   </div>
                 ))}
@@ -1153,9 +1158,9 @@ export function ReplyMailDialog({
                 <span>{draftNote ? 'Vẫn soạn nháp' : body.trim() ? 'Soạn lại' : 'Soạn nháp'}</span>
               </button>
             </div>
-            {draftNote && <p role="status" className="text-[13px] text-[var(--text-muted)]">{draftNote}</p>}
+            {draftNote && <p role="status" className="text-[13px] text-[var(--text-muted)]">{detokenizeText(draftNote, secrets)}</p>}
             {isDrafting && <span role="status" className="sr-only">{historyReady ? 'Đang soạn nháp email…' : 'Đang kiểm tra trạng thái gửi…'}</span>}
-            <EmailBodyEditor id="reply-body-editor" value={editorBody} onChange={setEditorBody}
+            <EmailBodyEditor id="reply-body-editor" value={visibleBody} onChange={setEditorBody}
               disabled={isSending || Boolean(pendingSendId)} loading={isDrafting} />
           </div>
 
@@ -1164,7 +1169,8 @@ export function ReplyMailDialog({
               {formError}
             </div>
           )}
-        </fieldset>
+          </fieldset>
+        </div>
 
         <div className="h-px w-full bg-[var(--divider)] shrink-0" />
 
@@ -1188,7 +1194,7 @@ export function ReplyMailDialog({
               type="button"
               disabled={isSending || isDrafting || !historyReady || (!pendingSendId && (!body.trim() || !subject.trim() || !toEmails.length))}
               onClick={handleSubmitSend}
-              className="h-9 px-5 rounded-[8px] bg-[#FCA311] text-[#14213D] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-9 px-5 rounded-[8px] bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               {isSending ? (
                 <IconLoader2 size={15} className="animate-spin" />

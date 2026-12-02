@@ -79,6 +79,14 @@ class ProjectConfigInput(BaseModel):
     mail_sync_interval_minutes: int = Field(60, ge=30, le=720)
     default_reminder_minutes: Literal[10, 15, 30, 60] = 30
     collect_rl_feedback: bool = True
+    secret_box_model_id: str | None = Field(default=None, max_length=128)
+    secret_box_auto_scan: bool = True
+
+    @field_validator("secret_box_model_id", mode="before")
+    @classmethod
+    def normalize_secret_model(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
+
     inbox_rules: list[InboxRuleInput] = Field(default_factory=list, max_length=30)
 
     @model_validator(mode="after")
@@ -116,4 +124,44 @@ class ProjectUpdate(BaseModel):
             raise ValueError("Không được đặt trường cập nhật thành null.")
         if self.members is not None:
             ProjectCreate.unique_members(self.members)
+        return self
+
+
+SecretCategory = Literal[
+    "cccd_passport", "phone", "email_personal", "bank_finance", "tax_insurance",
+    "address_location", "health_biometric", "contract_secret", "custom",
+]
+
+
+def _secret_key(value: str) -> str:
+    from app.services.secret_box import normalize_secret_key
+    return normalize_secret_key(value)
+
+
+class ProjectSecretCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    key: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=2, max_length=2000)
+    category: SecretCategory = "custom"
+    description: str = Field(default="", max_length=255)
+
+    _normalize_key = field_validator("key")(_secret_key)
+
+
+class ProjectSecretUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    key: str | None = Field(None, min_length=1, max_length=64)
+    value: str | None = Field(None, min_length=2, max_length=2000)
+    category: SecretCategory | None = None
+    description: str | None = Field(None, max_length=255)
+
+    @field_validator("key")
+    @classmethod
+    def normalize_key(cls, value: str | None) -> str | None:
+        return _secret_key(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_patch(self):
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Không được đặt trường cập nhật thành null.")
         return self

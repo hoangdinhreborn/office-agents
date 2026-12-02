@@ -10,6 +10,7 @@ from app.database.database import get_db
 from app.database.models import SolutionRecord
 from app.schemas.solution import RefineSolutionsRequest, ResourceSolutionsResponse
 from app.services.solution_workflow import refine_resource_solutions
+from app.services.secret_box import ProjectRedactor
 
 router = APIRouter(prefix="/api/solutions", tags=["Solutions & Problem Solving"])
 
@@ -36,15 +37,17 @@ def propose_solution_endpoint(
     """
     Analyzes root causes and formulates 3-tier solutions using DeepSeek-R1 reasoning.
     """
+    redact = ProjectRedactor(db, project_id)
+    problem = redact(req.problem_description)
     sol_res = solution_agent.propose_solution(
-        problem_description=req.problem_description,
-        context=req.context,
-        constraints=req.constraints,
+        problem_description=problem,
+        context=redact(req.context) if req.context else None,
+        constraints=redact(req.constraints) if req.constraints else None,
     )
 
     rec = SolutionRecord(
         project_id=project_id,
-        problem=req.problem_description,
+        problem=problem,
         root_cause=sol_res.root_cause_analysis,
         full_markdown=sol_res.full_markdown,
     )

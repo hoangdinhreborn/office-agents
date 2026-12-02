@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import resolve_path
 from app.database.models import (
     CalendarDraftRecord, CalendarRecord, ChatMessageRecord, ChatSessionRecord,
-    DocumentRecord, EmailProcessedRecord, ProjectMemberRecord, ProjectRecord,
+    DocumentRecord, EmailProcessedRecord, ProjectMemberRecord, ProjectRecord, ProjectSecretRecord,
     RLFeedbackRecord, SentMailRecord, SolutionRecord, TaskRecord,
 )
 from app.services.calendar_workflow import calendar_operation
@@ -78,7 +78,7 @@ def delete_project_data(db: Session, project_id: str):
         owned_query(db, CalendarDraftRecord, project_id).update({"approved_event_id": None}, synchronize_session=False)
         owned_query(db, CalendarRecord, project_id).update({"draft_id": None}, synchronize_session=False)
         for model in (CalendarRecord, CalendarDraftRecord, ChatSessionRecord, SentMailRecord, DocumentRecord,
-                      EmailProcessedRecord, SolutionRecord, TaskRecord, RLFeedbackRecord, ProjectMemberRecord):
+                      EmailProcessedRecord, SolutionRecord, TaskRecord, RLFeedbackRecord, ProjectMemberRecord, ProjectSecretRecord):
             owned_query(db, model, project_id).delete(synchronize_session=False)
         db.delete(project)
         db.commit()

@@ -20,6 +20,7 @@ from app.database.models import CalendarDraftRecord, CalendarRecord, ChatSession
 from app.integrations.google_calendar import google_calendar
 from app.schemas.calendar import CalendarDraft, VN_TZ
 from app.services.projects import owned_query, require_project
+from app.services.secret_box import ProjectRedactor
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("pending", "confirmed", "deleting")
@@ -148,12 +149,13 @@ def extract_drafts(db: Session, project_id: str, resource_id: str | None, text: 
                     "không suy diễn mốc mới nếu không có căn cứ nguồn:\n" + hints + "\n\nNGUỒN GỐC:\n" + text)
     if not text or not text.strip():
         raise HTTPException(422, "Nguồn chưa có văn bản để trích xuất lịch.")
-    result = calendar_agent.extract_and_schedule(text, source_type=source, model=model, auto_schedule=False, dry_run=True)
-    rows = add_drafts(db, project_id, result.drafts, resource_id, session_id)
+    redact = ProjectRedactor(db, project_id)
+    result = calendar_agent.extract_and_schedule(redact(text), source_type=source, model=model, auto_schedule=False, dry_run=True)
+    rows = add_drafts(db, project_id, redact.data(result.drafts), resource_id, session_id)
     if resource_id and rows and isinstance(item, EmailProcessedRecord):
         item.has_calendar_event = True
     db.commit()
-    return {"drafts": [draft_payload(db, row) for row in rows], "thinking_process": result.thinking_process}
+    return {"drafts": [draft_payload(db, row) for row in rows], "thinking_process": redact(result.thinking_process)}
 
 
 def google_event_link(raw: dict) -> str | None:

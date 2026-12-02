@@ -20,12 +20,12 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { resolvePdfCitationTarget } from '../data/mockPdfDocuments';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import { getWeekGroupKey } from '../utils/format';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
+import type { ProjectSecret } from '../types/workspace';
 import type { CalendarDraftItem, ChatToolName, ModelItem, Project } from '../types/workspace';
 import { CalendarDraftDialog } from './CalendarDraftForm';
 import { ChatEmailDraftCard } from './ChatEmailDraftCard';
@@ -35,6 +35,7 @@ import {
   type ExtractedCitation,
 } from './CitationMarkdown';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
+import { SafeMarkdown } from './SafeMarkdown';
 
 type ComposerChoice =
   | { kind: 'recipient'; id: string; label: string; detail: string }
@@ -50,15 +51,15 @@ function referenceLabel(choice: ComposerChoice) {
   return choice.label;
 }
 
-function renderUserMessage(text: string, references: string[] = []) {
-  if (!references.length) return text;
+function renderUserMessage(text: string, references: string[] = [], secrets: ProjectSecret[] = EMPTY_SECRETS) {
+  if (!references.length) return detokenizeText(text, secrets);
   const distinct = [...new Set(references.filter(Boolean))].sort((a, b) => b.length - a.length);
-  if (!distinct.length) return text;
+  if (!distinct.length) return detokenizeText(text, secrets);
   const tokens = new Set(distinct);
   const pattern = new RegExp(`(${distinct.map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g');
   return text.split(pattern).map((part, index) => tokens.has(part)
-    ? <span key={index} className="rounded-[6px] bg-[var(--surface-control)] px-1.5 py-0.5 text-[var(--accent-ink)]">{part}</span>
-    : part);
+    ? <span key={index} className="rounded-[6px] bg-[var(--surface-control)] px-1.5 py-0.5 text-[var(--accent-ink)]">{detokenizeText(part, secrets)}</span>
+    : detokenizeText(part, secrets));
 }
 
 const CHAT_TOOLS: ComposerChoice[] = [
@@ -107,6 +108,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   const setSelectedModelId = useWorkspaceStore((s) => s.setSelectedModelId);
   const sendChatMessage = useWorkspaceStore((s) => s.sendChatMessage);
   const setMessageFeedback = useWorkspaceStore((s) => s.setMessageFeedback);
+  const projectSecrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
   const openPdfViewer = useWorkspaceStore((s) => s.openPdfViewer);
   const openMailOverviewReportPdf = useWorkspaceStore((s) => s.openMailOverviewReportPdf);
   const pdfViewer = useWorkspaceStore((s) => s.pdfViewer);
@@ -393,7 +395,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   };
 
   const handleCopy = (id: string, text: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
+    navigator.clipboard?.writeText(detokenizeText(text, projectSecrets)).catch(() => {});
     setCopiedId(id);
     setTimeout(() => {
       setCopiedId((current) => (current === id ? null : current));
@@ -416,12 +418,12 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
             </h2>
 
             {/* Daily project memory, always included by the server */}
-            <div className="mt-5 w-full rounded-[12px] bg-[var(--surface-card)] border border-[var(--border)]/60 text-left overflow-hidden flex flex-col">
+            <div className="mt-5 w-full rounded-[12px] bg-[var(--surface-card)] text-left overflow-hidden flex flex-col">
               <div className="px-4 py-3.5 max-h-[248px] scroll-area">
                 <div className="markdown-content markdown-compact max-w-none">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  <SafeMarkdown secrets={projectSecrets}>
                     {mailOverviewReport.miniMarkdown}
-                  </ReactMarkdown>
+                  </SafeMarkdown>
                 </div>
               </div>
 
@@ -439,7 +441,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                   className={`h-8 px-3 rounded-[8px] text-[13px] leading-[18px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isMailReportOpen
                       ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] hover:bg-[var(--primary-btn-hover)]'
-                      : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[#FCA311] hover:text-[#14213D]'
+                      : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-[var(--primary-500)]'
                   }`}
                 >
                   <IconFileTypePdf size={15} stroke={1.75} />
@@ -461,7 +463,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1.5">
                     <div className="max-w-[80%] rounded-[12px] bg-[var(--surface-card)] text-[var(--text)] px-4 py-3 text-[16px] leading-[24px] whitespace-pre-wrap">
-                      {renderUserMessage(msg.content, msg.inlineReferences)}
+                      {renderUserMessage(msg.content, msg.inlineReferences, projectSecrets)}
                     </div>
                     <div className="flex items-center gap-1">
                       <button
@@ -469,15 +471,15 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                         aria-label="Sao chép tin nhắn"
                         title="Sao chép"
                         onClick={() => handleCopy(msg.id, msg.content)}
-                        className="h-8 px-2 rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors inline-flex items-center gap-1 text-[12px] cursor-pointer"
+                        className={`h-8 shrink-0 justify-center rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors inline-flex items-center gap-1 text-xs cursor-pointer ${copiedId === msg.id ? 'px-2' : 'size-8 p-0'}`}
                       >
                         {copiedId === msg.id ? (
                           <>
-                            <IconCopyCheckFilled size={15} className="text-[var(--success-fg)]" />
+                            <IconCopyCheckFilled size={15} className="shrink-0 text-[var(--success-fg)]" />
                             <span className="text-[var(--success-fg)] font-semibold">Đã chép</span>
                           </>
                         ) : (
-                          <IconCopy size={15} stroke={1.75} />
+                          <IconCopy size={15} stroke={1.75} className="shrink-0" />
                         )}
                       </button>
                     </div>
@@ -491,7 +493,8 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
               const citationEntries = extractCitationEntries(
                 msg.content,
                 project,
-                msg.referencedSourceNames
+                msg.referencedSourceNames,
+                projectSecrets,
               );
               const isCitationsDialogOpenForMsg = citationsDialog?.messageId === msg.id;
 
@@ -528,7 +531,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                         {reasoningOpen && (
                           <div className="mt-1.5 ml-1 pl-3 border-l border-[var(--border)] text-[13px] leading-[20px] text-[var(--text-body)] whitespace-pre-line font-mono">
                             {msg.processingSteps?.map((step, index) => <p key={`${index}:${step}`}>{step}</p>)}
-                            {msg.reasoning && <div className="mt-2"><p className="font-semibold">Nội dung suy luận do provider trả về</p>{msg.reasoning}</div>}
+                            {msg.reasoning && <div className="mt-2"><p className="font-semibold">Nội dung suy luận do provider trả về</p>{detokenizeText(msg.reasoning, projectSecrets)}</div>}
                           </div>
                         )}
                       </div>
@@ -549,7 +552,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                   {msg.emailDraft && <ChatEmailDraftCard key={msg.emailDraft.id} draft={msg.emailDraft} projectId={project.id} />}
                   {visibleDrafts.map((draft) => <div key={draft.id} className="w-full rounded-[10px] border border-[var(--border)] p-3 flex items-center gap-3">
                     <span className="flex-1 min-w-0 text-[13px]">
-                      {draft.draft.title || 'Nháp lịch'}
+                      {detokenizeText(draft.draft.title, projectSecrets) || 'Nháp lịch'}
                       {draft.draft.date && ` · ${draft.draft.date.split('-').reverse().join('/')}`}
                       {draft.draft.startTime && ` · ${draft.draft.startTime}`}
                       {draft.draft.endTime && ` – ${draft.draft.endTime}`}
@@ -563,15 +566,15 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                       aria-label="Sao chép phản hồi"
                       title="Sao chép"
                       onClick={() => handleCopy(msg.id, msg.content)}
-                      className="h-8 px-2 rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors inline-flex items-center gap-1 text-[12px] cursor-pointer"
+                      className={`h-8 shrink-0 justify-center rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors inline-flex items-center gap-1 text-xs cursor-pointer ${copiedId === msg.id ? 'px-2' : 'size-8 p-0'}`}
                     >
                       {copiedId === msg.id ? (
                         <>
-                          <IconCopyCheckFilled size={15} className="text-[var(--success-fg)]" />
+                          <IconCopyCheckFilled size={15} className="shrink-0 text-[var(--success-fg)]" />
                           <span className="text-[var(--success-fg)] font-semibold">Đã chép</span>
                         </>
                       ) : (
-                        <IconCopy size={15} stroke={1.75} />
+                        <IconCopy size={15} stroke={1.75} className="shrink-0" />
                       )}
                     </button>
 
@@ -582,16 +585,16 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                           aria-label="Đánh giá hữu ích"
                           title="Hữu ích (ghi nhận tín hiệu RL)"
                           onClick={() => setMessageFeedback(activeSession.id, msg.id, 'up')}
-                          className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
+                          className={`size-8 p-0 shrink-0 rounded-[var(--ds-radius-sm)] flex items-center justify-center transition-colors cursor-pointer ${
                             msg.feedback === 'up'
                               ? 'bg-[var(--success-bg)] text-[var(--success-fg)]'
                               : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
                           }`}
                         >
                           {msg.feedback === 'up' ? (
-                            <IconThumbUpFilled size={15} />
+                            <IconThumbUpFilled size={15} className="shrink-0" />
                           ) : (
-                            <IconThumbUp size={15} stroke={1.75} />
+                            <IconThumbUp size={15} stroke={1.75} className="shrink-0" />
                           )}
                         </button>
                         <button
@@ -599,16 +602,16 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                           aria-label="Đánh giá cần cải thiện"
                           title="Cần cải thiện (ghi nhận tín hiệu RL)"
                           onClick={() => setMessageFeedback(activeSession.id, msg.id, 'down')}
-                          className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
+                          className={`size-8 p-0 shrink-0 rounded-[var(--ds-radius-sm)] flex items-center justify-center transition-colors cursor-pointer ${
                             msg.feedback === 'down'
                               ? 'bg-[var(--destroy-bg)] text-[var(--destroy-fg)]'
                               : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
                           }`}
                         >
                           {msg.feedback === 'down' ? (
-                            <IconThumbDownFilled size={15} />
+                            <IconThumbDownFilled size={15} className="shrink-0" />
                           ) : (
-                            <IconThumbDown size={15} stroke={1.75} />
+                            <IconThumbDown size={15} stroke={1.75} className="shrink-0" />
                           )}
                         </button>
                       </>
@@ -817,13 +820,13 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
             title="Gửi tin nhắn (Enter)"
             disabled={!inputValue.trim() || isAgentResponding || !activeModel}
             onClick={handleSend}
-            className={`w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+            className={`size-9 p-0 shrink-0 rounded-[var(--ds-radius-sm)] flex items-center justify-center transition-colors cursor-pointer ${
               inputValue.trim() && !isAgentResponding
-                ? 'bg-[#FCA311] text-[#14213D] hover:bg-[var(--accent-hover)]'
+                ? 'bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)]'
                 : 'bg-[var(--surface-recessed)] text-[var(--text-muted)]/60 cursor-not-allowed'
             }`}
           >
-            <IconArrowNarrowUp size={20} stroke={2} />
+            <IconArrowNarrowUp size={20} stroke={2} className="shrink-0" />
           </button>
         </div>
       </div>
@@ -862,15 +865,16 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                 type="button"
                 aria-label="Đóng hộp thoại trích dẫn"
                 onClick={() => setCitationsDialog(null)}
-                className="w-9 h-9 flex items-center justify-center rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                className="size-9 p-0 shrink-0 flex items-center justify-center rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] transition-colors cursor-pointer"
               >
-                <IconX size={20} stroke={1.75} />
+                <IconX size={20} stroke={1.75} className="shrink-0" />
               </button>
             </div>
 
             <div className="h-px w-full bg-[var(--divider)] shrink-0" />
 
-            <div className="p-5 scroll-area flex flex-col gap-2.5">
+            <div className="flex min-h-0 flex-col px-5">
+              <div className="scroll-area -mx-1.5 flex min-h-0 flex-col gap-2.5 px-1.5 py-5">
               {citationsDialog.entries.map((entry) => {
                 const resolved = resolvePdfCitationTarget(entry.pdf, entry.page);
                 const pageObj = entry.pdf.pages?.find(
@@ -894,6 +898,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                         sectionId: resolved.sectionId,
                         citationLabel: entry.rawLabel,
                         citationQuote: entry.quote,
+                        citationTokenizedQuote: entry.tokenizedQuote,
                       });
                       setCitationsDialog(null);
                     }}
@@ -904,7 +909,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                         <IconFileTypePdf
                           size={17}
                           stroke={1.75}
-                          className="text-[#E34D45] shrink-0"
+                          className="text-[var(--destroy-fg)] shrink-0"
                         />
                         <span className="text-[13px] leading-[18px] font-semibold text-[var(--text)] truncate">
                           {entry.pdf.fileName}
@@ -914,8 +919,8 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[12px] leading-[16px] font-semibold tabular-nums shrink-0 transition-colors ${
                           isFocused
-                            ? 'bg-[var(--surface-control)] text-[var(--accent-ink)] group-hover:bg-[#FCA311] group-hover:text-[#14213D]'
-                            : 'bg-[var(--surface-control)] text-[var(--text)] group-hover:bg-[#FCA311] group-hover:text-[#14213D]'
+                            ? 'bg-[var(--surface-control)] text-[var(--accent-ink)] group-hover:bg-[var(--accent)] group-hover:text-[var(--primary-500)]'
+                            : 'bg-[var(--surface-control)] text-[var(--text)] group-hover:bg-[var(--accent)] group-hover:text-[var(--primary-500)]'
                         }`}
                       >
                         <IconBookmarkFilled size={11} />
@@ -933,7 +938,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                         )}
                         {secObj.paragraphs[0] && (
                           <p className="text-[12px] leading-[18px] text-[var(--text-muted)] line-clamp-2">
-                            {secObj.paragraphs[0]}
+                            {detokenizeText(secObj.paragraphs[0], projectSecrets)}
                           </p>
                         )}
                       </div>
@@ -941,6 +946,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                   </button>
                 );
               })}
+            </div>
             </div>
           </div>
         </div>

@@ -113,7 +113,7 @@ export type PDFViewerPageOverlayProps = {
 }
 export type CitationFocusResult = "matched" | "not-found" | "ambiguous" | "error"
 export type PDFViewerHandle = {
-  focusCitation: (pageNumber: number, quote: string) => Promise<CitationFocusResult>
+  focusCitation: (pageNumber: number, quote: string, resolveOriginal?: (pageText: string) => string | undefined) => Promise<CitationFocusResult>
   clearCitation: () => void
   scrollToPage: (pageNumber: number, options?: ScrollIntoViewOptions) => void
   scrollToPageArea: (
@@ -1027,7 +1027,7 @@ function PDFViewerToolbar({
         (left, right) => left - right
       )
   return (
-    <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border bg-background text-foreground px-3 py-2">
+    <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 bg-background text-foreground px-3 py-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <TooltipProvider>
           <ToolbarTooltip label="Pages sidebar">
@@ -2251,14 +2251,25 @@ function PDFViewerInner({
     [activePage, numPages, scrollToPage]
   )
   const focusCitation = React.useCallback(async (
-    pageNumber: number, quote: string
+    pageNumber: number, quote: string, resolveOriginal?: (pageText: string) => string | undefined
   ): Promise<CitationFocusResult> => {
     clearCitation()
     const requestId = citationRequestRef.current
-    const query = quote.trim().replace(/\s+/g, " ")
-    if (!pdfDocument || query.length < 8 || query.length > 500 || !Number.isInteger(pageNumber) ||
+    if (!pdfDocument || !Number.isInteger(pageNumber) ||
         pageNumber < 1 || pageNumber > pdfDocument.pageCount) return "not-found"
     try {
+      if (resolveOriginal) {
+        const extraction = engine.extractText(pdfDocument, [pageNumber - 1])
+        cancelCitationRef.current = () => extraction.abort({ code: PdfErrorCode.Cancelled, message: "Citation changed" })
+        const pageText = await extraction.toPromise()
+        if (requestId !== citationRequestRef.current) return "not-found"
+        cancelCitationRef.current = null
+        const original = resolveOriginal(pageText)
+        if (original === "") return "ambiguous"
+        if (original) quote = original
+      }
+      const query = quote.trim().replace(/\s+/g, " ")
+      if (query.length < 8 || query.length > 4096) return "not-found"
       const task = engine.searchAllPages(pdfDocument, query)
       cancelCitationRef.current = () => task.abort({ code: PdfErrorCode.Cancelled, message: "Citation changed" })
       const result = await task.toPromise()

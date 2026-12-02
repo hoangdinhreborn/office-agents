@@ -19,6 +19,7 @@ import {
   type GeneratedPdfBundle,
 } from '@/src/lib/mockPdfGenerator';
 import { MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
+import { detokenizeText, EMPTY_SECRETS, resolveOriginalCitation } from '../lib/secret-box';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { PdfResource, PdfViewerState, ThemeMode } from '../types/workspace';
 
@@ -149,11 +150,15 @@ export function PdfViewerPanel({
     scrollToCitationTarget,
   ]);
 
+  const secrets = useWorkspaceStore((state) => state.projectSecrets[viewerState.projectId] ?? EMPTY_SECRETS);
+  const originalTemplate = viewerState.citationTokenizedQuote;
+  const citationQuote = originalTemplate ? detokenizeText(originalTemplate, secrets) : viewerState.citationQuote;
+
   useEffect(() => {
     const handle = viewerRef.current;
     handle?.clearCitation();
     setCitationStatus(null);
-    if (!pdf.fileUrl || !viewerState.citationQuote || loadedNumPages < 1) return;
+    if (!pdf.fileUrl || !citationQuote || loadedNumPages < 1) return;
     let cancelled = false;
     setCitationStatus('searching');
     // Wait for the loaded document to propagate to the viewer handle. Run after
@@ -161,7 +166,10 @@ export function PdfViewerPanel({
     const start = window.setTimeout(() => {
       const current = viewerRef.current;
       if (!current) { window.clearTimeout(deadline); setCitationStatus('error'); return; }
-      current.focusCitation(viewerState.targetPage, viewerState.citationQuote!).then((status) => {
+      const resolveOriginal = originalTemplate?.includes('[[SEC:') && secrets.length
+        ? (text: string) => resolveOriginalCitation(text, originalTemplate, secrets)
+        : undefined;
+      current.focusCitation(viewerState.targetPage, citationQuote, resolveOriginal).then((status) => {
         if (!cancelled) {
           window.clearTimeout(deadline);
           setCitationStatus(status);
@@ -180,7 +188,7 @@ export function PdfViewerPanel({
       handle?.clearCitation();
       viewerRef.current?.clearCitation();
     };
-  }, [pdf.fileUrl, loadedNumPages, viewerState.targetPage, viewerState.citationQuote, viewerState.focusNonce]);
+  }, [pdf.fileUrl, loadedNumPages, viewerState.targetPage, citationQuote, originalTemplate, secrets, viewerState.focusNonce]);
 
   const renderPageOverlay = useCallback(
     ({ pageNumber }: PDFViewerPageOverlayProps) => {
@@ -192,7 +200,7 @@ export function PdfViewerPanel({
         <div
           key={`${viewerState.highlightSectionId}-${viewerState.focusNonce}`}
           className={`pointer-events-none absolute z-20 rounded-[8px] transition-colors ${
-            isDark ? 'bg-[#6F86B0]/20' : 'bg-[#14213D]/10'
+            isDark ? 'bg-[var(--primary-300)]/20' : 'bg-[var(--primary-500)]/10'
           }`}
           style={{
             top: `${activeSectionRect.top}%`,
@@ -202,11 +210,7 @@ export function PdfViewerPanel({
           }}
         >
           <span
-            className={`absolute top-1.5 right-2 inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] leading-[16px] font-semibold whitespace-nowrap ${
-              isDark
-                ? 'bg-[#1B2C4E] text-[#E8ECF4]'
-                : 'bg-[#E8ECF4] text-[#14213D]'
-            }`}
+            className="absolute top-1.5 right-2 inline-flex items-center gap-1 rounded-[var(--ds-radius-xs)] bg-[var(--surface-control)] px-2 py-0.5 text-xs font-semibold whitespace-nowrap text-[var(--text)]"
           >
             <IconBookmarkFilled size={11} />
             <span>Trích dẫn</span>
@@ -225,7 +229,7 @@ export function PdfViewerPanel({
       {/* Compact Document Header */}
       <div className="shrink-0 px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-8 h-8 rounded-[8px] bg-transparent text-[#E34D45] flex items-center justify-center shrink-0">
+          <span className="w-8 h-8 rounded-[8px] bg-transparent text-[var(--destroy-fg)] flex items-center justify-center shrink-0">
             <IconFileTypePdf size={20} stroke={1.75} />
           </span>
           <div className="min-w-0 flex flex-col">
@@ -250,7 +254,7 @@ export function PdfViewerPanel({
               title={isWide ? 'Thu gọn khung xem PDF' : 'Mở rộng khung xem PDF'}
               aria-label={isWide ? 'Thu gọn khung xem PDF' : 'Mở rộng khung xem PDF'}
               onClick={onToggleWide}
-              className="w-8 h-8 rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] flex items-center justify-center transition-colors cursor-pointer"
+              className="size-8 p-0 shrink-0 rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] flex items-center justify-center transition-colors cursor-pointer"
             >
               {isWide ? (
                 <IconArrowsMinimize size={17} stroke={1.75} />
@@ -268,7 +272,7 @@ export function PdfViewerPanel({
             }
             aria-label="Đóng chế độ xem PDF"
             onClick={closePdfViewer}
-            className="w-8 h-8 rounded-[8px] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] flex items-center justify-center transition-colors cursor-pointer"
+            className="size-8 p-0 shrink-0 rounded-[var(--ds-radius-sm)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)] flex items-center justify-center transition-colors cursor-pointer"
           >
             <IconX size={18} stroke={1.75} />
           </button>

@@ -41,8 +41,25 @@ class ProjectRecord(Base):
     inbox_sync_requested_at = Column(DateTime, nullable=True)
     default_reminder_minutes = Column(Integer, nullable=False, default=30)
     collect_rl_feedback = Column(Boolean, nullable=False, default=True)
+    secret_box_model_id = Column(String(128), nullable=True)
+    secret_box_auto_scan = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     deleted_at = Column(DateTime, nullable=True)
+
+
+class ProjectSecretRecord(Base):
+    __tablename__ = "project_secrets"
+    __table_args__ = (UniqueConstraint("project_id", "key", name="uq_project_secret_key"),)
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id = Column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    key = Column(String(64), nullable=False)
+    encrypted_value = Column(Text, nullable=False)
+    category = Column(String(40), nullable=False, default="custom")
+    description = Column(String(255), nullable=False, default="")
+    source = Column(String(20), nullable=False, default="manual")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class InboxMailboxRecord(Base):

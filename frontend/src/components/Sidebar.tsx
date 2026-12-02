@@ -19,6 +19,7 @@ import {
   PopoverTrigger,
 } from '@/src/components/ui/popover';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import type { ChatSession, ThemeMode } from '../types/workspace';
 import { ConfirmDeleteDialog, SafetyConfirmDialog } from './ConfirmDeleteDialog';
 import { InboxBell } from './InboxBell';
@@ -41,6 +42,7 @@ export function Sidebar() {
   const activeView = useWorkspaceStore((s) => s.activeView);
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
+  const projectSecrets = useWorkspaceStore((s) => s.projectSecrets);
   const projects = useWorkspaceStore((s) => s.projects);
   const projectLoads = useWorkspaceStore((s) => s.projectLoads);
   const loadProjectSection = useWorkspaceStore((s) => s.loadProjectSection);
@@ -73,7 +75,7 @@ export function Sidebar() {
     <>
       <aside
         aria-label="Thanh điều hướng chính"
-        className={`h-full shrink-0 bg-[var(--surface-panel)] border-r border-[var(--divider)] flex flex-col overflow-hidden transition-[width] duration-150 ${
+        className={`h-full shrink-0 bg-[var(--surface-panel)] flex flex-col overflow-hidden transition-[width] duration-150 ${
           sidebarOpen ? 'w-[260px]' : 'w-[68px]'
         }`}
       >
@@ -198,13 +200,14 @@ export function Sidebar() {
                 ) : null
               ) : (
                 chatSessions.map((session) => {
+                  const title = detokenizeText(session.title, projectSecrets[session.projectId] ?? EMPTY_SECRETS);
                   const isActive =
                     activeView === 'project-detail' && activeSessionId === session.id;
                   return (
                     <div key={session.id} className="relative group">
                     <button
                       type="button"
-                      title={`${session.title} — ${getProjectTitle(session.projectId)}`}
+                      title={`${title} — ${getProjectTitle(session.projectId)}`}
                       onClick={() => openChatSession(session.id)}
                       className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-left transition-colors cursor-pointer ${
                         sidebarOpen ? 'justify-start pr-10' : 'justify-center px-0'
@@ -228,7 +231,7 @@ export function Sidebar() {
                                 : 'font-normal text-[var(--text-body)]'
                             }`}
                           >
-                            {session.title}
+                            {title}
                           </span>
                           <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
                             {getProjectTitle(session.projectId)} · {formatShortDate(session.updatedAt)}
@@ -237,11 +240,11 @@ export function Sidebar() {
                       )}
                     </button>
                     {sidebarOpen && <button type="button" disabled={isAgentResponding}
-                      title={isAgentResponding ? 'Chờ câu trả lời hoàn tất' : `Xóa phiên ${session.title}`}
-                      aria-label={`Xóa phiên ${session.title}`}
+                      title={isAgentResponding ? 'Chờ câu trả lời hoàn tất' : `Xóa phiên ${title}`}
+                      aria-label={`Xóa phiên ${title}`}
                       onClick={() => setDeleteTarget(session)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 size-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] hover:bg-[var(--destroy-bg)] disabled:opacity-30 cursor-pointer">
-                      <IconTrash size={15} />
+                      className="absolute right-2 top-1/2 -translate-y-1/2 size-8 shrink-0 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--destroy-fg)] hover:bg-[var(--destroy-bg)] disabled:opacity-30 cursor-pointer">
+                      <IconTrash size={15} className="shrink-0" />
                     </button>}
                     </div>
                   );
@@ -358,7 +361,7 @@ export function Sidebar() {
                         onClick={() => setThemeMode(value)}
                         className={`w-7 h-7 rounded-[6px] flex items-center justify-center transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[var(--surface)] dark:bg-[#1B2C4E] text-[var(--text)] shadow-xs'
+                            ? 'bg-[var(--surface)] dark:bg-[var(--surface-control)] text-[var(--text)] shadow-xs'
                             : 'bg-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
                         }`}
                       >
@@ -393,7 +396,7 @@ export function Sidebar() {
         restoreFocus={() => accountButton.current?.focus()}
         onConfirm={async () => { logoutUser(); return true; }} />
       <ConfirmDeleteDialog open={Boolean(deleteTarget)} title="Xóa phiên chat?"
-        description={`Xóa vĩnh viễn “${deleteTarget?.title || ''}” và toàn bộ tin nhắn trong phiên. Dự án và tài nguyên vẫn được giữ lại.`}
+        description={`Xóa vĩnh viễn “${deleteTarget ? detokenizeText(deleteTarget.title, projectSecrets[deleteTarget.projectId] ?? EMPTY_SECRETS) : ''}” và toàn bộ tin nhắn trong phiên. Dự án và tài nguyên vẫn được giữ lại.`}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
         onConfirm={() => deleteTarget ? deleteChatSession(deleteTarget.id) : Promise.resolve(false)} />
     </>

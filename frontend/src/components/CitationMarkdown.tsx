@@ -1,9 +1,9 @@
 import { IconBookmarkFilled } from '@tabler/icons-react';
 import { useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { PdfResource, Project } from '../types/workspace';
+import type { PdfResource, Project, ProjectSecret } from '../types/workspace';
+import { detokenizeText, EMPTY_SECRETS, redactTextWithSecrets } from '../lib/secret-box';
+import { isSafeMarkdownHref, SafeMarkdown } from './SafeMarkdown';
 
 interface CitationMarkdownProps {
   content: string;
@@ -18,9 +18,10 @@ export interface ExtractedCitation {
   page: number;
   pdf: PdfResource;
   quote?: string;
+  tokenizedQuote?: string;
 }
 
-const CITATION_REGEX = /`?\[(?:([^\]\n|]+?)\s*\|\s*)?tr\.\s*(\d+(?:\s*[–—-]\s*\d+)?(?:\s*[,;]\s*\d+(?:\s*[–—-]\s*\d+)?)*)\s*(?:\|\s*("(?:\\.|[^"\\\n])*"))?\s*\]`?/gi;
+const CITATION_REGEX = /`?\[(?:((?:\[\[SEC:[A-Z][A-Z0-9_]{2,63}\]\]|[^\]\n|])+?)\s*\|\s*)?tr\.\s*(\d+(?:\s*[–—-]\s*\d+)?(?:\s*[,;]\s*\d+(?:\s*[–—-]\s*\d+)?)*)\s*(?:\|\s*("(?:\\.|[^"\\\n])*"))?\s*\]`?/gi;
 
 // encodeURIComponent leaves parentheses unescaped; source code often contains
 // them, and an unmatched ')' would otherwise terminate a Markdown link early.
@@ -54,7 +55,8 @@ export function findPdfForCitation(
   page: number,
   targetResourceId?: string,
   referencedSourceNames?: string[],
-  sourceName?: string
+  sourceName?: string,
+  secrets: ProjectSecret[] = EMPTY_SECRETS,
 ): PdfResource | null {
   const pdfs = project.resources.flatMap((resource): PdfResource[] => {
     if (resource.type === 'pdf') return [resource];
@@ -63,17 +65,20 @@ export function findPdfForCitation(
   const validPage = (pdf: PdfResource) => Boolean(pdf.fileUrl) &&
     Number.isInteger(page) && page >= 1 && page <= pdf.pageCount;
 
+  const sameName = (fileName: string, label: string) =>
+    fileName === label || redactTextWithSecrets(fileName, secrets) === label
+    || fileName === detokenizeText(label, secrets);
   let candidates: PdfResource[];
   if (targetResourceId) {
     const resource = project.resources.find((item) => item.id === targetResourceId);
     candidates = resource?.type === 'pdf' ? [resource] : resource?.attachedPdfs || pdfs.filter((pdf) => pdf.id === targetResourceId);
   } else {
     candidates = referencedSourceNames?.length
-      ? pdfs.filter((pdf) => referencedSourceNames.includes(pdf.fileName))
+      ? pdfs.filter((pdf) => referencedSourceNames.some((name) => sameName(pdf.fileName, name)))
       : project.resources.filter((item) => item.selected).flatMap((resource): PdfResource[] =>
           resource.type === 'pdf' ? [resource] : resource.attachedPdfs || []);
   }
-  if (sourceName) candidates = candidates.filter((pdf) => pdf.fileName === sourceName.trim());
+  if (sourceName) candidates = candidates.filter((pdf) => sameName(pdf.fileName, sourceName.trim()));
   // A bare page citation or duplicate filename cannot reliably select one of several PDFs.
   return candidates.length === 1 && validPage(candidates[0]) ? candidates[0] : null;
 }
@@ -81,7 +86,8 @@ export function findPdfForCitation(
 export function extractCitationEntries(
   content: string,
   project: Project,
-  referencedSourceNames?: string[]
+  referencedSourceNames?: string[],
+  secrets: ProjectSecret[] = EMPTY_SECRETS,
 ): ExtractedCitation[] {
   const seen = new Set<string>();
   const results: ExtractedCitation[] = [];
@@ -91,14 +97,15 @@ export function extractCitationEntries(
   while ((match = regex.exec(content)) !== null) {
     const sourceName = match[1]?.trim();
     for (const page of citationPages(match[2])) {
-      const rawLabel = sourceName ? `${sourceName} | tr. ${page}` : `tr. ${page}`;
-      const pdf = findPdfForCitation(project, page, undefined, referencedSourceNames, sourceName);
+      const rawLabel = sourceName ? `${detokenizeText(sourceName, secrets)} | tr. ${page}` : `tr. ${page}`;
+      const pdf = findPdfForCitation(project, page, undefined, referencedSourceNames, sourceName, secrets);
       if (!pdf) continue;
-      const quote = citationQuote(match[3]);
+      const tokenizedQuote = citationQuote(match[3]);
+      const quote = tokenizedQuote ? detokenizeText(tokenizedQuote, secrets) : undefined;
       const dedupeKey = `${pdf.id}:${page}:${quote || ""}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-      results.push({ rawLabel, page, pdf, quote });
+      results.push({ rawLabel, page, pdf, quote, tokenizedQuote });
     }
   }
 
@@ -129,13 +136,14 @@ export function CitationMarkdown({
 }: CitationMarkdownProps) {
   const openPdfViewer = useWorkspaceStore((s) => s.openPdfViewer);
   const pdfViewer = useWorkspaceStore((s) => s.pdfViewer);
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
 
   const processedContent = useMemo(() => preprocessCitations(content), [content]);
 
   return (
     <div className={`markdown-content ${compact ? 'markdown-compact' : ''}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+      <SafeMarkdown
+        secrets={secrets}
         components={{
           a: ({ href, children, ...rest }) => {
             if (href && href.startsWith('#cite:')) {
@@ -152,17 +160,20 @@ export function CitationMarkdown({
                 pageNum,
                 targetResourceId,
                 referencedSourceNames,
-                sourceName
+                sourceName,
+                secrets,
               );
 
               const rangeEnd = Number(label.match(/[–-]\s*(\d+)$/)?.[1] ?? pageNum);
               if (!targetPdf || rangeEnd < pageNum || rangeEnd > targetPdf.pageCount) return <span title="Trích dẫn chưa xác định được nguồn hoặc trang hợp lệ">{children}</span>;
 
+              const resolvedQuote = quote ? detokenizeText(quote, secrets) : undefined;
+              label = detokenizeText(label, secrets);
               const isCurrentlyFocused =
                 Boolean(targetPdf) &&
                 pdfViewer?.resourceId === targetPdf?.id &&
                 pdfViewer?.targetPage === pageNum &&
-                pdfViewer?.citationQuote === quote;
+                pdfViewer?.citationQuote === resolvedQuote;
 
               return (
                 <button
@@ -179,14 +190,15 @@ export function CitationMarkdown({
                       openPdfViewer(project.id, targetPdf.id, {
                         page: pageNum,
                         citationLabel: label,
-                        citationQuote: quote,
+                        citationQuote: resolvedQuote,
+                        citationTokenizedQuote: quote,
                       });
                     }
                   }}
                   className={`inline-flex items-center gap-1 align-baseline mx-0.5 px-2 py-0.5 rounded-[6px] text-[12px] leading-[16px] font-semibold tabular-nums transition-colors cursor-pointer ${
                     isCurrentlyFocused
-                      ? 'bg-[var(--surface-control)] text-[var(--accent-ink)] hover:bg-[#FCA311] hover:text-[#14213D]'
-                      : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[#FCA311] hover:text-[#14213D]'
+                      ? 'bg-[var(--surface-control)] text-[var(--accent-ink)] hover:bg-[var(--accent)] hover:text-[var(--primary-500)]'
+                      : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-[var(--primary-500)]'
                   }`}
                 >
                   <IconBookmarkFilled
@@ -198,11 +210,15 @@ export function CitationMarkdown({
               );
             }
 
+            if (!isSafeMarkdownHref(href)) {
+              return <span className="text-[var(--text-muted)]">{children}</span>;
+            }
+
             return (
               <a
                 href={href}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-[var(--accent-ink)] hover:underline"
                 {...rest}
               >
@@ -213,7 +229,7 @@ export function CitationMarkdown({
         }}
       >
         {processedContent}
-      </ReactMarkdown>
+      </SafeMarkdown>
     </div>
   );
 }

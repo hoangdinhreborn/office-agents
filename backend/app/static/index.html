@@ -1146,10 +1146,47 @@
       marked.setOptions({ breaks: true, gfm: true });
     }
 
+    function sanitizeRenderedHtml(rawHtml) {
+      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+      const allowedTags = new Set([
+        'P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'CODE', 'PRE',
+        'BLOCKQUOTE', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'HR',
+        'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'A', 'SPAN'
+      ]);
+      const walk = (node) => {
+        for (const child of Array.from(node.childNodes)) {
+          if (child.nodeType === Node.ELEMENT_NODE) {
+            if (!allowedTags.has(child.tagName)) {
+              const replacement = document.createTextNode(child.tagName === 'IMG' ? (child.getAttribute('alt') || '') : '');
+              node.replaceChild(replacement, child);
+              continue;
+            }
+            for (const attr of Array.from(child.attributes)) {
+              if (child.tagName === 'A' && attr.name.toLowerCase() === 'href') {
+                const href = attr.value.trim();
+                if (!/^(https?:|mailto:)/i.test(href)) {
+                  child.removeAttribute(attr.name);
+                }
+              } else {
+                child.removeAttribute(attr.name);
+              }
+            }
+            if (child.tagName === 'A' && child.hasAttribute('href')) {
+              child.setAttribute('target', '_blank');
+              child.setAttribute('rel', 'noopener noreferrer');
+            }
+            walk(child);
+          }
+        }
+      };
+      walk(doc.body);
+      return doc.body.innerHTML;
+    }
+
     function renderMarkdown(text) {
       if (!text) return '';
       try {
-        return marked.parse(text);
+        return sanitizeRenderedHtml(marked.parse(text));
       } catch (e) {
         return escapeHtml(text);
       }

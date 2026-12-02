@@ -164,7 +164,30 @@ overlays:
     type: dialog
     placement: center
     layer: 4
+    viewport: {width: "min(820px, calc(100% - 2rem))", height: "min(640px, 86dvh)"}
+    scroll_owner: content-pane
+    navigation:
+      type: sidebar
+      responsive: above-content-on-compact
+      items: [Tổng quan, An toàn dữ liệu]
+      default: Tổng quan
+    sections:
+      overview:
+        label: Tổng quan
+        fields: [gmail-label, sync-interval, reminder, inbox-rules, feedback, tracked-addresses]
+      data-safety:
+        label: An toàn dữ liệu
+        fields: [extraction-model, automatic-scan]
+        states: {loading: three variable row skeletons, empty: Chưa có biến bảo mật nào trong dự án, error: Thử lại}
+        children:
+          - {el: button, label: Quét tài nguyên hiện có, shape: outline, action: scan(project-resources)}
+          - {el: textbox, label: Tìm biến bảo mật, shape: outline, action: filter(project-secrets)}
+          - {el: button, label: Thêm biến, shape: outline, action: edit(project-secret)}
+          - {el: list, role: masked-project-secrets}
+          - {el: form, fields: [key, category, value, description]}
     children:
+      - {el: icon-button, icon: x, aria: Đóng cấu hình, shape: ghost, action: close(project-configuration)}
+      - {el: button, label: Hủy, shape: outline, action: close(project-configuration)}
       - {el: button, label: Lưu cấu hình, shape: filled, intent: primary, action: save(project)}
   safety-confirmation:
     type: dialog

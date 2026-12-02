@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest, projectPath } from '../lib/api-client';
 import { chatEmailDraftSchema } from '../lib/chat-stream';
 import { MAX_REPLY_ATTACHMENT_BYTES } from '../lib/email-reply-api';
+import { detokenizeEmailBody, detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { ChatEmailDraft } from '../types/workspace';
 import { EmailBodyEditor, plainEmailHtml, type EmailBody } from './EmailBodyEditor';
@@ -18,11 +19,13 @@ export function ChatEmailDraftCard({
   embedded?: boolean;
   onUpdated?: (next: ChatEmailDraft) => void;
 }) {
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[projectId] ?? EMPTY_SECRETS);
   const updateChatEmailDraft = useWorkspaceStore((s) => s.updateChatEmailDraft);
   const addToast = useWorkspaceStore((s) => s.addToast);
   const formRef = useRef<HTMLFormElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const [state, setState] = useState(draft);
+  const [subject, setSubject] = useState(draft.subject);
   const [editorBody, setEditorBody] = useState<EmailBody>({ text: draft.body, html: draft.body_html });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(draft.error);
@@ -30,10 +33,12 @@ export function ChatEmailDraftCard({
 
   useEffect(() => {
     setState(draft);
+    setSubject(draft.subject);
     setEditorBody({ text: draft.body, html: draft.body_html });
     setError(draft.error);
   }, [draft.id, draft.status, draft.body, draft.body_html, draft.subject, draft.error]);
 
+  const visibleBody = detokenizeEmailBody(editorBody, secrets);
   const checkOnly = state.status === 'sending' || state.status === 'uncertain';
   const sent = state.status === 'sent';
   const fieldClass = 'w-full min-w-0 rounded-[var(--ds-radius-sm)] bg-[var(--surface-control)] p-2 text-[13px] text-[var(--text)]';
@@ -60,8 +65,8 @@ export function ChatEmailDraftCard({
     const request = {
       to: String(fields.get('to') || '').split(/[,;\s]+/).filter(Boolean),
       subject: String(fields.get('subject') || ''),
-      body: editorBody.text,
-      body_html: editorBody.html || plainEmailHtml(editorBody.text),
+      body: visibleBody.text,
+      body_html: visibleBody.html || plainEmailHtml(visibleBody.text),
     };
     if (!checkOnly && (!request.to.length || !request.subject.trim() || !request.body.trim())) {
       setError('Nhập người nhận, tiêu đề và nội dung email.');
@@ -78,6 +83,7 @@ export function ChatEmailDraftCard({
       }
       const next = chatEmailDraftSchema.parse(await apiRequest(path, { method: 'POST', body: checkOnly ? undefined : payload }));
       setState(next);
+      setSubject(next.subject);
       updateChatEmailDraft(projectId, draft.id, next);
       onUpdated?.(next);
       if (next.status === 'sent') {
@@ -121,11 +127,11 @@ export function ChatEmailDraftCard({
         )}
         <label className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-[var(--text)]">Tiêu đề</span>
-          <input name="subject" className={fieldClass} defaultValue={state.subject} maxLength={500} required />
+          <input name="subject" className={fieldClass} value={detokenizeText(subject, secrets)} onChange={(event) => setSubject(event.target.value)} maxLength={500} required />
         </label>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-[var(--text)]">Nội dung email</span>
-          <EmailBodyEditor value={editorBody} onChange={setEditorBody} disabled={busy || sent || checkOnly} />
+          <EmailBodyEditor value={visibleBody} onChange={setEditorBody} disabled={busy || sent || checkOnly} />
         </div>
       </fieldset>
       {canEdit && (
@@ -177,7 +183,7 @@ export function ChatEmailDraftCard({
 
   return (
     <details className="w-full rounded-[var(--ds-radius-md)] border border-[var(--border)] bg-transparent p-3 text-[13px]">
-      <summary className="cursor-pointer font-semibold text-[var(--text)]">{sent ? 'Đã gửi email' : 'Rà soát email'} · {state.subject}</summary>
+      <summary className="cursor-pointer font-semibold text-[var(--text)]">{sent ? 'Đã gửi email' : 'Rà soát email'} · {detokenizeText(state.subject, secrets)}</summary>
       {formContent}
     </details>
   );

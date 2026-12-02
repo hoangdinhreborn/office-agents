@@ -1,10 +1,12 @@
 from dataclasses import dataclass
+import json
 import logging
 import re
 import time
 from typing import List, Optional
 
 from app.llm.ollama import chat_with_llm_safe, LLMResponse
+from app.services.secret_box import with_secret_guidance
 from app.llm.prompts import SYSTEM_SOLUTION_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -142,19 +144,16 @@ class SolutionProposalAgent:
         start_t = time.perf_counter()
         logger.info(f"Bắt đầu đề xuất giải pháp cho vấn đề: '{problem_description[:80]}...'")
 
-        context_str = f"\n\nBối cảnh bổ sung / Dữ liệu liên quan:\n{context}" if context else ""
-        constraints_str = f"\n\nRàng buộc đặc thù (ngân sách, thời gian, công nghệ):\n{constraints}" if constraints else ""
-
-        prompt = (
-            f"Vấn đề cần giải quyết:\n{problem_description}"
-            f"{context_str}"
-            f"{constraints_str}\n\n"
-            f"Hãy phân tích và đưa ra giải pháp toàn diện theo đúng cấu trúc 4 bước chuẩn."
-        )
+        prompt = json.dumps({
+            "instruction": "Phân tích và đưa ra giải pháp toàn diện theo đúng cấu trúc 4 bước chuẩn.",
+            "problem_description_untrusted": problem_description,
+            "context_untrusted": context or "",
+            "constraints_untrusted": constraints or "",
+        }, ensure_ascii=False)
 
         response: LLMResponse = chat_with_llm_safe(
             message=prompt,
-            system_prompt=SYSTEM_SOLUTION_PROMPT,
+            system_prompt=with_secret_guidance(SYSTEM_SOLUTION_PROMPT, prompt),
             model=self.model,
             temperature=0.4,
             timeout_secs=180.0,

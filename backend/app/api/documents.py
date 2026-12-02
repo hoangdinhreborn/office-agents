@@ -10,8 +10,8 @@ from app.config import resolve_path, settings
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.agents.summary_agent import summary_agent
-from app.services.document_processing import process_pdf_context
+from app.services.document_processing import chunks_for_source, process_pdf_context, summarize_redacted
+from app.services.secret_box import ProjectRedactor, scan_text_for_secrets
 from app.database.database import get_db
 from app.database.models import DocumentRecord
 
@@ -65,7 +65,7 @@ async def summarize_pdf_endpoint(
         raise HTTPException(400, "Nội dung không phải PDF hợp lệ.")
 
     try:
-        processed = await run_in_threadpool(process_pdf_context, source=content, filename=Path(file.filename).name)
+        processed = await run_in_threadpool(process_pdf_context, source=content, filename=Path(file.filename).name, db=db, project_id=project_id)
         summary_res = processed.summary
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -80,7 +80,7 @@ async def summarize_pdf_endpoint(
         project_id=project_id,
         id=document_id, file_path=str(save_path), file_size=len(content),
         filename=Path(file.filename).name,
-        source_text=processed.pdf.full_text,
+        source_text=processed.source_text,
         pages_json=json.dumps(processed.pages, ensure_ascii=False),
         chunks_json=json.dumps(processed.chunks, ensure_ascii=False),
         is_ocr=processed.pdf.ocr_used,
@@ -136,14 +136,18 @@ def summarize_text_endpoint(
     """
     if not req.text.strip():
         raise HTTPException(422, "Văn bản tóm tắt không được để trống.")
-    summary_res = summary_agent.summarize_text(text=req.text, document_title=req.title)
+    scan_text_for_secrets(db, project_id, req.text, source="auto_pdf")
+    redact = ProjectRedactor(db, project_id)
+    masked_text = redact(req.text)
+    summary_res = summarize_redacted(masked_text, req.title, redact)
 
     doc_rec = DocumentRecord(
         project_id=project_id,
         filename=req.title,
         total_pages=1,
-        source_text=req.text, is_map_reduce=summary_res.is_map_reduce,
-        pages_json=json.dumps([{ "page_number": 1, "text": req.text }], ensure_ascii=False),
+        source_text=masked_text, is_map_reduce=summary_res.is_map_reduce,
+        pages_json=json.dumps([{"page_number": 1, "text": masked_text}], ensure_ascii=False),
+        chunks_json=json.dumps(chunks_for_source(masked_text), ensure_ascii=False),
         executive_summary=summary_res.executive_summary,
         full_markdown=summary_res.full_markdown,
     )
@@ -158,7 +162,7 @@ def summarize_text_endpoint(
     return DocumentResponse(
         id=doc_rec.id,
         is_map_reduce=summary_res.is_map_reduce,
-        pages=[DocumentPage(page_number=1, text=req.text)],
+        pages=[DocumentPage(page_number=1, text=masked_text)],
         filename=req.title,
         total_pages=1,
         executive_summary=summary_res.executive_summary,

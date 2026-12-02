@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { ChatSession, MailboxLabel, DailyOverview, Project, ProjectConfig, ProjectMember, ResourceItem, PdfPage, PdfResource, PendingMailRoute, MailUrgency } from '../types/workspace';
+import { SECRET_CATEGORIES } from '../types/workspace';
+import type { ChatSession, MailboxLabel, DailyOverview, Project, ProjectConfig, ProjectMember, ProjectSecret, ProjectSecretInput, ResourceItem, PdfPage, PdfResource, PendingMailRoute, MailUrgency } from '../types/workspace';
 
 import { apiRequest as request, jsonRequest as json, projectPath as scoped } from './api-client';
 import { calendarDraftItemSchema, emptySchedule, toCalendarDraftItem } from './calendar-api';
@@ -13,6 +14,8 @@ const configSchema = z.object({
   mail_label_id: z.string().nullable(), mail_label_name: z.string().nullable(),
   mail_sync_interval_minutes: z.number(), default_reminder_minutes: z.number(), collect_rl_feedback: z.boolean(),
   inbox_rules: z.array(inboxRuleSchema).default([]),
+  secret_box_model_id: z.string().nullable().default(null),
+  secret_box_auto_scan: z.boolean().default(true),
 });
 const projectSchema = z.object({
   id: z.string(), title: z.string(), icon: z.enum(['briefcase', 'file-text', 'scale', 'building', 'users', 'calendar-event', 'chart-bar', 'folder', 'mail', 'receipt', 'clipboard-list', 'target', 'database', 'bulb', 'shield-check', 'rocket', 'book', 'calculator', 'presentation', 'world']),
@@ -24,6 +27,7 @@ const toProject = (data: unknown): Project => {
     imapFolder: p.config.mail_label_name || '', mailLabelId: p.config.mail_label_id || undefined,
     mailLabelName: p.config.mail_label_name || undefined, mailSyncIntervalMinutes: p.config.mail_sync_interval_minutes,
     defaultReminderMinutes: p.config.default_reminder_minutes, collectRlFeedback: p.config.collect_rl_feedback,
+    secretBoxModelId: p.config.secret_box_model_id, secretBoxAutoScan: p.config.secret_box_auto_scan,
     inboxRules: p.config.inbox_rules.map((rule) => ({ senderEmail: rule.sender_email, senderDomain: rule.sender_domain, subjectContains: rule.subject_contains })),
   } };
 };
@@ -31,6 +35,7 @@ const configPayload = (config: ProjectConfig) => ({
   mail_label_id: config.mailLabelId || null, mail_label_name: config.mailLabelName || null,
   mail_sync_interval_minutes: config.mailSyncIntervalMinutes, default_reminder_minutes: config.defaultReminderMinutes,
   collect_rl_feedback: config.collectRlFeedback,
+  secret_box_model_id: config.secretBoxModelId, secret_box_auto_scan: config.secretBoxAutoScan,
   ...(config.inboxRules === undefined ? {} : { inbox_rules: config.inboxRules.map((rule) => ({
     sender_email: rule.senderEmail?.trim() || null,
     sender_domain: rule.senderDomain?.trim() || null,
@@ -167,3 +172,29 @@ export async function refineSolutions(projectId: string, resourceId: string, con
 
 export const deleteSession = (projectId: string, sessionId: string) =>
   request(scoped(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, projectId), { method: 'DELETE' });
+
+
+const projectSecretSchema = z.object({
+  id: z.string(), key: z.string(), token: z.string(), value: z.string(),
+  category: z.enum(SECRET_CATEGORIES), description: z.string(), source: z.enum(['manual', 'auto_pdf', 'auto_email']),
+  created_at: z.string(), updated_at: z.string(),
+});
+
+function toProjectSecret({ created_at, updated_at, ...secret }: z.infer<typeof projectSecretSchema>): ProjectSecret {
+  return { ...secret, createdAt: created_at, updatedAt: updated_at };
+}
+
+const secretsPath = (id: string) => `/api/projects/${encodeURIComponent(id)}/secrets`;
+export const listProjectSecrets = async (id: string) =>
+  z.array(projectSecretSchema).parse(await request(secretsPath(id), { cache: 'no-store' })).map(toProjectSecret);
+export const createProjectSecret = async (id: string, payload: ProjectSecretInput) =>
+  toProjectSecret(projectSecretSchema.parse(await request(secretsPath(id), json('POST', payload))));
+export const updateProjectSecret = async (id: string, secretId: string, payload: Partial<ProjectSecretInput>) =>
+  toProjectSecret(projectSecretSchema.parse(await request(`${secretsPath(id)}/${encodeURIComponent(secretId)}`, json('PATCH', payload))));
+export const deleteProjectSecret = (id: string, secretId: string) =>
+  request(`${secretsPath(id)}/${encodeURIComponent(secretId)}`, { method: 'DELETE' });
+export const scanProjectSecrets = async (id: string) => {
+  const result = z.object({ added_count: z.number().int().nonnegative(), secrets: z.array(projectSecretSchema) })
+    .parse(await request(`${secretsPath(id)}/scan`, { method: 'POST', cache: 'no-store' }));
+  return { addedCount: result.added_count, secrets: result.secrets.map(toProjectSecret) };
+};
