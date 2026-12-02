@@ -131,6 +131,10 @@ export const updateMailUrgency = (projectId: string, resourceId: string, urgency
   request(scoped(`/api/emails/processed/${encodeURIComponent(resourceId)}/urgency`, projectId), json('PATCH', { urgency }));
 export const retryEmailAnalysis = (projectId: string, resourceId: string) =>
   request(scoped(`/api/emails/processed/${encodeURIComponent(resourceId)}/retry`, projectId), { method: 'POST' });
+export const deleteDocument = (projectId: string, documentId: string) =>
+  request(scoped(`/api/documents/${encodeURIComponent(documentId)}`, projectId), { method: 'DELETE' });
+export const deleteProcessedEmail = (projectId: string, emailId: string) =>
+  request(scoped(`/api/emails/processed/${encodeURIComponent(emailId)}`, projectId), { method: 'DELETE' });
 const sessionSchema = z.object({ id: z.string(), project_id: z.string().nullable(), title: z.string(), updated_at: z.string() });
 const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), email_draft: chatEmailDraftSchema.nullish(), inline_references: z.array(z.string()).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
 export async function loadSession(projectId: string, sessionId: string): Promise<ChatSession> {
