@@ -21,6 +21,7 @@ import type {
 } from '../types/workspace';
 import { memberEmailSchema, truncate30 } from '../utils/format';
 import { ChatPanel } from './ChatPanel';
+import { InboxRulesEditor, inboxRuleError } from './InboxRulesEditor';
 import { PdfViewerPanel } from './PdfViewerPanel';
 import { ResourcePanel } from './ResourcePanel';
 
@@ -161,7 +162,8 @@ export function ProjectDetailPage() {
 
   useEffect(() => {
     if (configOpen && project) {
-      setConfigDraft({ ...project.config });
+      // Omit rules from updates until the editor changes; reads still default to [].
+      setConfigDraft({ ...project.config, inboxRules: undefined });
       setMembersDraft([...project.members]);
       setNewMemberEmail('');
       setMemberError(null);
@@ -561,6 +563,9 @@ export function ProjectDetailPage() {
                 </div>
               </div>
 
+              <InboxRulesEditor rules={configDraft.inboxRules ?? project.config.inboxRules ?? []} disabled={savingConfig}
+                onChange={(inboxRules) => setConfigDraft((prev) => prev && { ...prev, inboxRules })} />
+
               {/* RL feedback collection toggle */}
               <label className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--surface-recessed)] px-4 py-3 cursor-pointer">
                 <div className="flex flex-col">
@@ -682,9 +687,9 @@ export function ProjectDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={savingConfig || savingLabel}
+                disabled={savingConfig || savingLabel || Boolean(configDraft.inboxRules?.some(inboxRuleError))}
                 onClick={async () => {
-                  if (savingConfig) return;
+                  if (savingConfig || configDraft.inboxRules?.some(inboxRuleError)) return;
                   setSavingConfig(true);
                   const saved = await updateProjectConfig(project.id, configDraft, membersDraft);
                   setSavingConfig(false);

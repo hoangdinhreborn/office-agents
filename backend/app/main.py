@@ -11,6 +11,7 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.api.emails import router as emails_router
+from app.api.inbox import router as inbox_router
 from app.api.calendar import router as calendar_router
 from app.api.solutions import router as solutions_router
 from app.api.feedback import router as feedback_router
@@ -27,7 +28,7 @@ from app.services.email_poller import email_poller
 async def lifespan(app: FastAPI):
     # Initialize SQLite tables on startup
     init_db()
-    # Start background email poller (outbound polling daemon)
+    # Start background project sync and Inbox polling
     if settings.email_poller_enabled:
         email_poller.start()
     yield
@@ -59,6 +60,7 @@ app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(documents_router)
 app.include_router(emails_router)
+app.include_router(inbox_router)
 app.include_router(calendar_router)
 app.include_router(solutions_router)
 app.include_router(feedback_router)

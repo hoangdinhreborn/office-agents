@@ -7,9 +7,11 @@ export { projectUrl, apiRequest, jsonRequest } from './api-client';
 import { projectUrl } from './api-client';
 
 const labelSchema = z.object({ id: z.string(), name: z.string(), source: z.enum(['gmail', 'created']) });
+const inboxRuleSchema = z.object({ sender_email: z.string().nullable(), sender_domain: z.string().nullable(), subject_contains: z.string().nullable() });
 const configSchema = z.object({
   mail_label_id: z.string().nullable(), mail_label_name: z.string().nullable(),
   mail_sync_interval_minutes: z.number(), default_reminder_minutes: z.number(), collect_rl_feedback: z.boolean(),
+  inbox_rules: z.array(inboxRuleSchema).default([]),
 });
 const projectSchema = z.object({
   id: z.string(), title: z.string(), icon: z.enum(['briefcase', 'file-text', 'scale', 'building', 'users', 'calendar-event', 'chart-bar', 'folder', 'mail', 'receipt', 'clipboard-list', 'target', 'database', 'bulb', 'shield-check', 'rocket', 'book', 'calculator', 'presentation', 'world']),
@@ -21,12 +23,18 @@ const toProject = (data: unknown): Project => {
     imapFolder: p.config.mail_label_name || '', mailLabelId: p.config.mail_label_id || undefined,
     mailLabelName: p.config.mail_label_name || undefined, mailSyncIntervalMinutes: p.config.mail_sync_interval_minutes,
     defaultReminderMinutes: p.config.default_reminder_minutes, collectRlFeedback: p.config.collect_rl_feedback,
+    inboxRules: p.config.inbox_rules.map((rule) => ({ senderEmail: rule.sender_email, senderDomain: rule.sender_domain, subjectContains: rule.subject_contains })),
   } };
 };
 const configPayload = (config: ProjectConfig) => ({
   mail_label_id: config.mailLabelId || null, mail_label_name: config.mailLabelName || null,
   mail_sync_interval_minutes: config.mailSyncIntervalMinutes, default_reminder_minutes: config.defaultReminderMinutes,
   collect_rl_feedback: config.collectRlFeedback,
+  ...(config.inboxRules === undefined ? {} : { inbox_rules: config.inboxRules.map((rule) => ({
+    sender_email: rule.senderEmail?.trim() || null,
+    sender_domain: rule.senderDomain?.trim() || null,
+    subject_contains: rule.subjectContains?.trim() || null,
+  })) }),
 });
 const memberPayload = (members: ProjectMember[]) => members.map(({ email, role }) => ({ email, role }));
 

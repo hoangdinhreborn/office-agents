@@ -235,6 +235,8 @@ def _project_labels(projects: list[ProjectRecord]) -> dict[str, str]:
 
 
 def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progress=None) -> dict:
+    from app.services.inbox_routing import inbox_routing_enabled
+
     project = require_project(db, project_id)
     if not project.mail_label_name:
         raise ValueError("Dự án chưa được gắn nhãn Gmail.")
@@ -274,7 +276,7 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
         existing_project_labels = {pid for pid, label_id in label_ids.items() if label_id in msg.label_ids}
         if project.id not in existing_project_labels:
             # An existing project label is the user's routing decision.
-            if existing_project_labels or not member:
+            if existing_project_labels or not member or inbox_routing_enabled(db):
                 return
             if len(members) > 1:
                 result["ambiguous_sender_ids"].append(msg.id)
@@ -298,7 +300,9 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
             result["already_processed"] += 1
         report()
 
-    sources = [(project.mail_label_name, label_ids[project.id], None), ("INBOX", "INBOX", project_members)]
+    sources = [(project.mail_label_name, label_ids[project.id], None)]
+    if not inbox_routing_enabled(db):
+        sources.append(("INBOX", "INBOX", project_members))
     for label, source_label_id, senders in sources:
         if senders == []:
             continue
@@ -321,7 +325,11 @@ def sync_project_emails(db: Session, project_id: str, *, limit: int = 20, progre
 
 
 def route_project_email(db: Session, project_id: str, message_id: str) -> dict:
+    from app.services.inbox_routing import inbox_routing_enabled
+
     project = require_project(db, project_id)
+    if inbox_routing_enabled(db):
+        raise ValueError("Inbox đang được phân loại tự động; hãy mở chuông Gmail để phân loại thư này.")
     if not project.mail_label_name:
         raise ValueError("Dự án chưa được gắn nhãn Gmail.")
     message = gmail_service.get_message_identity(message_id)

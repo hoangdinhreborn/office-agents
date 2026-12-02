@@ -22,6 +22,7 @@ import {
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { ChatSession, ThemeMode } from '../types/workspace';
 import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
+import { InboxBell } from './InboxBell';
 import { formatShortDate } from '../utils/format';
 
 const THEME_OPTIONS: Array<{
@@ -169,6 +170,7 @@ export function Sidebar() {
               )}
               {sidebarOpen && <span className="whitespace-nowrap truncate">Dự án</span>}
             </button>
+            <InboxBell expanded={sidebarOpen} />
           </div>
 
           {/* group.chat-session (scroll: enable, title: history) */}

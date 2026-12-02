@@ -239,8 +239,15 @@ export interface MailboxLabel {
   source: 'gmail' | 'created';
 }
 
+export interface InboxRule {
+  senderEmail: string | null;
+  senderDomain: string | null;
+  subjectContains: string | null;
+}
+
 export interface ProjectConfig {
   imapFolder: string;
+  inboxRules?: InboxRule[];
   mailLabelId?: string;
   mailLabelName?: string;
   mailSyncIntervalMinutes: number;

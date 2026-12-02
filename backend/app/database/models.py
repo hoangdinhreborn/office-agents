@@ -1,7 +1,7 @@
 from datetime import datetime
 import json
 import uuid
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from app.database.database import Base
 
 
@@ -37,10 +37,50 @@ class ProjectRecord(Base):
     mail_label_name = Column(String(255), unique=True, nullable=True)
     mail_label_key = Column(String(255), unique=True, nullable=True)
     mail_sync_interval_minutes = Column(Integer, nullable=False, default=60)
+    inbox_rules_json = Column(Text, nullable=False, default="[]", server_default="[]")
+    inbox_sync_requested_at = Column(DateTime, nullable=True)
     default_reminder_minutes = Column(Integer, nullable=False, default=30)
     collect_rl_feedback = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     deleted_at = Column(DateTime, nullable=True)
+
+
+class InboxMailboxRecord(Base):
+    __tablename__ = "inbox_mailboxes"
+
+    account_key = Column(String(64), primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=False)
+    ai_classification_enabled = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    history_id = Column(String(64), nullable=True)
+    enabled_at = Column(DateTime, nullable=True)
+    checkpoint_at = Column(DateTime, nullable=True)
+    last_recovery_at = Column(DateTime, nullable=True)
+
+
+class InboxNotificationRecord(Base):
+    __tablename__ = "inbox_notifications"
+    __table_args__ = (
+        UniqueConstraint("account_key", "message_id"),
+        Index("ix_inbox_notifications_page", "account_key", "id"),
+        Index("ix_inbox_notifications_stage", "account_key", "stage"),
+        Index("ix_inbox_notifications_unseen", "account_key", "seen_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_key = Column(String(64), ForeignKey("inbox_mailboxes.account_key"), nullable=False)
+    message_id = Column(String(128), nullable=False)
+    subject = Column(Text, nullable=False, default="")
+    sender_email = Column(String(255), nullable=False, default="")
+    received_at = Column(DateTime, nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    # Internal stages distinguish unattempted work from the ambiguous outcome of a Gmail write.
+    stage = Column(String(20), nullable=False, default="pending")
+    detail = Column(Text, nullable=True)
+    project_id = Column(String(36), nullable=True)
+    target_label_id = Column(String(255), nullable=True)
+    target_label_name = Column(String(255), nullable=True)
+    seen_at = Column(DateTime, nullable=True)
 
 
 class ProjectMemberRecord(Base):

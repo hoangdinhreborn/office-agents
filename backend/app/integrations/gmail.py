@@ -1,11 +1,18 @@
 import base64
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.message import EmailMessage as MimeEmailMessage
+import hashlib
 from email.utils import parseaddr
+from html.parser import HTMLParser
 import json
 import logging
 from pathlib import Path
 import re
 from threading import RLock
+import time
 from typing import Any, Callable, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -46,6 +53,95 @@ def _decode_base64_data(data_str: str) -> bytes:
     return base64.urlsafe_b64decode(padded)
 
 
+def _mime_type(part: dict) -> str:
+    return (part.get("mimeType") or "").partition(";")[0].strip().lower()
+
+
+_PREVIEW_CHARS = 12_000
+_PREVIEW_BYTES = 48_000
+_PREVIEW_DEPTH = 3
+
+
+class _SnippetText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.suppressed = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "iframe", "object"}:
+            self.suppressed += 1
+        elif self.parts and not self.suppressed and tag in {"br", "p", "div", "li"}:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style", "iframe", "object"}:
+            self.suppressed = max(0, self.suppressed - 1)
+
+    def handle_data(self, data):
+        if not self.suppressed:
+            self.parts.append(data)
+
+
+def _preview_text(text: str) -> str:
+    return "".join(char for char in text.replace("\r\n", "\n").replace("\r", "\n")
+                   if char.isprintable() or char in "\n\t").strip()
+
+
+def _snippet_text(snippet: str) -> str:
+    parser = _SnippetText()
+    parser.feed(snippet[:4096])
+    parser.close()
+    return _preview_text("".join(parser.parts))
+
+
+def _payload_fields(fields: str, depth: int) -> str:
+    return fields if not depth else f"{fields},parts({_payload_fields(fields, depth - 1)})"
+
+
+def _preview_parts(part: dict, *, depth: int = 0) -> tuple[list[tuple[tuple[int, ...], str]], int] | None:
+    """Only fetch body.data when the whole requested MIME tree is safe and bounded."""
+    if not isinstance(part, dict) or part.get("filename"):
+        return None
+    headers = {header["name"].casefold(): header["value"] for header in part.get("headers", [])}
+    if headers.get("content-disposition", "").partition(";")[0].strip().casefold() not in {"", "inline"}:
+        return None
+    body = part.get("body") or {}
+    size = body.get("size", 0)
+    if body.get("attachmentId") or not isinstance(size, int) or not 0 <= size <= _PREVIEW_BYTES:
+        return None
+    mime = _mime_type(part)
+    if mime.startswith("multipart/"):
+        children = part.get("parts") or []
+        if depth >= _PREVIEW_DEPTH or not children or len(children) > 24:
+            return None
+        result = []
+        for index, child in enumerate(children):
+            parsed = _preview_parts(child, depth=depth + 1)
+            if parsed is None:
+                return None
+            paths, child_size = parsed
+            size += child_size
+            if size > _PREVIEW_BYTES:
+                return None
+            result.extend(((index, *path), charset) for path, charset in paths)
+        if mime == "multipart/alternative":
+            # The alternatives are representations of the same content.
+            result = result[:1]
+        return result, size
+    if mime == "text/plain":
+        message = MimeEmailMessage()
+        try:
+            message["Content-Type"] = headers.get("content-type", "text/plain")
+            charset = message.get_content_charset() or "utf-8"
+        except (ValueError, HeaderParseError):
+            charset = "utf-8"
+        return [((), charset)], size
+    if mime == "text/html":
+        return [], size
+    return None
+
+
 def _validate_addresses(addrs: Optional[List[str]], field_name: str, required: bool = False) -> List[str]:
     cleaned: List[str] = []
     for raw in addrs or []:
@@ -61,6 +157,26 @@ def _validate_addresses(addrs: Optional[List[str]], field_name: str, required: b
     if required and not cleaned:
         raise ValueError(f"Trường '{field_name}' phải có ít nhất một địa chỉ email.")
     return cleaned
+
+
+@dataclass(frozen=True)
+class GmailInboxProfile:
+    email: str
+    history_id: str
+    generation: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class GmailInboxMetadata:
+    sender_email: str
+    subject: str
+    received_at: datetime  # naive UTC, matching the database
+    label_ids: frozenset[str]
+    history_id: str = ""
+
+
+class GmailInboxConnectionChanged(PermissionError):
+    """The verified connection must not be used against a different token."""
 
 
 class GmailService:
@@ -80,6 +196,9 @@ class GmailService:
         self._bootstrap_token_from_env()
         self._service = None
         self._http_lock = RLock()
+        self._inbox_service = None
+        self._inbox_profile: GmailInboxProfile | None = None
+        self._inbox_profile_expires_at = 0.0
         self.last_next_page_token: Optional[str] = None
 
     def _bootstrap_token_from_env(self) -> None:
@@ -293,6 +412,186 @@ class GmailService:
                     time.sleep(0.5)
                     continue
                 raise last_exc
+
+    # ------------------------------------------------------------------ Inbox routing (metadata only)
+    def _inbox_generation(self) -> str | None:
+        try:
+            return hashlib.sha256(self.token_path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def get_inbox_profile(self, *, fresh: bool = False) -> GmailInboxProfile:
+        """Verify the mailbox for the current token, not a previously cached OAuth client."""
+        with self._http_lock:
+            try:
+                raw_token = self.token_path.read_bytes()
+            except OSError as exc:
+                self._inbox_profile = self._inbox_service = None
+                raise PermissionError(AUTH_HINT) from exc
+            generation = hashlib.sha256(raw_token).hexdigest()
+            cached = self._inbox_profile
+            if not cached or cached.generation != generation or self._inbox_service is None:
+                self._inbox_profile = self._inbox_service = None
+                # Use the same bytes for both the credential and its pin. The
+                # authorized HTTP client refreshes in memory, not into this file.
+                try:
+                    creds = Credentials.from_authorized_user_info(json.loads(raw_token))
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise PermissionError(AUTH_HINT) from exc
+                if not creds.has_scopes(SCOPES_GMAIL) or not (creds.valid or creds.refresh_token):
+                    raise PermissionError(AUTH_HINT)
+                self._inbox_service = build(
+                    "gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=settings.gmail_api_timeout)),
+                    cache_discovery=False,
+                )
+            elif not fresh and self._inbox_profile_expires_at > time.monotonic():
+                return cached
+            try:
+                data = self._inbox_service.users().getProfile(userId="me", fields="emailAddress,historyId").execute()
+                email = str(data.get("emailAddress") or "").strip().casefold()
+                history_id = str(data.get("historyId") or "")
+                if "@" not in email or not re.fullmatch(r"[0-9]+", history_id):
+                    raise PermissionError("Gmail chưa xác nhận được tài khoản hiện tại.")
+                if self._inbox_generation() != generation:
+                    raise GmailInboxConnectionChanged(AUTH_HINT)
+            except Exception:
+                self._inbox_profile = self._inbox_service = None
+                raise
+            self._inbox_profile = GmailInboxProfile(email, history_id, generation)
+            self._inbox_profile_expires_at = time.monotonic() + 60
+            return self._inbox_profile
+
+    def _execute_inbox(self, profile: GmailInboxProfile, fn):
+        # OAuth callback shares this lock; do not replay a write if the response is lost.
+        with self._http_lock:
+            cached = self._inbox_profile
+            if (not cached or self._inbox_service is None or cached.email != profile.email
+                    or cached.generation != profile.generation or self._inbox_generation() != profile.generation):
+                raise GmailInboxConnectionChanged(AUTH_HINT)
+            try:
+                return fn(self._inbox_service).execute(num_retries=0)
+            except HttpError as exc:
+                if exc.resp.status in (401, 403) or exc.resp.status >= 500:
+                    self._inbox_profile = self._inbox_service = None
+                raise
+            except Exception:
+                self._inbox_profile = self._inbox_service = None
+                raise
+
+    def inbox_history_page(self, profile: GmailInboxProfile, history_id: str, page_token: str | None = None) -> dict:
+        return self._execute_inbox(profile, lambda s: s.users().history().list(
+            userId="me", startHistoryId=history_id, historyTypes=["messageAdded", "labelAdded"], maxResults=500,
+            **({"pageToken": page_token} if page_token else {}),
+        ))
+
+    def inbox_messages_page(self, profile: GmailInboxProfile, after_epoch: int, page_token: str | None = None) -> dict:
+        return self._execute_inbox(profile, lambda s: s.users().messages().list(
+            userId="me", labelIds=["INBOX"], q=f"after:{after_epoch}", maxResults=500,
+            fields="messages(id),nextPageToken", **({"pageToken": page_token} if page_token else {}),
+        ))
+
+    def inbox_labels(self, profile: GmailInboxProfile) -> list[dict]:
+        result = self._execute_inbox(profile, lambda s: s.users().labels().list(userId="me", fields="labels(id,name,type)"))
+        return result.get("labels", [])
+
+    def inbox_project_labels(self, profile: GmailInboxProfile) -> list[dict]:
+        # Despite the historical method name, Gmail returns all user labels.
+        return [label for label in self.inbox_labels(profile) if label.get("type") == "user"]
+
+    def inbox_message_snippet(self, profile: GmailInboxProfile, message_id: str) -> tuple[str, frozenset[str], str]:
+        # Never request MIME payloads, attachment bytes, or external resources.
+        result = self._execute_inbox(profile, lambda s: s.users().messages().get(
+            userId="me", id=message_id, format="full", fields="snippet,labelIds,historyId",
+        ))
+        return (_snippet_text(result.get("snippet") or ""), frozenset(result.get("labelIds", [])),
+                str(result.get("historyId") or ""))
+
+    def inbox_preview(self, profile: GmailInboxProfile, message_id: str) -> tuple[str, bool, frozenset[str]]:
+        fields = _payload_fields("mimeType,filename,headers(name,value),body(size,attachmentId)", _PREVIEW_DEPTH)
+        info = self._execute_inbox(profile, lambda s: s.users().messages().get(
+            userId="me", id=message_id, format="full", fields=f"snippet,historyId,labelIds,payload({fields})",
+        ))
+        labels = frozenset(info.get("labelIds", []))
+        snippet = _snippet_text(info.get("snippet") or "")
+        parsed = _preview_parts(info.get("payload") or {})
+        if not parsed or not parsed[0]:
+            return snippet[:_PREVIEW_CHARS], bool(info.get("snippet")), labels
+        fields = _payload_fields("body(data)", max(len(path) for path, _ in parsed[0]))
+        content = self._execute_inbox(profile, lambda s: s.users().messages().get(
+            userId="me", id=message_id, format="full", fields=f"historyId,labelIds,payload({fields})",
+        ))
+        labels = frozenset(content.get("labelIds", []))
+        if content.get("historyId") != info.get("historyId"):
+            return snippet[:_PREVIEW_CHARS], bool(info.get("snippet")), labels
+        parts = []
+        byte_count = 0
+        for path, charset in parsed[0]:
+            try:
+                part = content.get("payload") or {}
+                for index in path:
+                    part = part["parts"][index]
+                data = (part.get("body") or {}).get("data", "")
+                if len(data) > ((_PREVIEW_BYTES + 2) // 3) * 4:
+                    raise ValueError("Preview exceeds encoded size budget")
+                raw = _decode_base64_data(data)
+                byte_count += len(raw)
+                if byte_count > _PREVIEW_BYTES:
+                    raise ValueError("Preview exceeds decoded size budget")
+                try:
+                    text = raw.decode(charset, errors="replace")
+                except (LookupError, TypeError, UnicodeError):
+                    text = raw.decode("utf-8", errors="replace")
+                if text := _preview_text(text):
+                    parts.append(text)
+            except (KeyError, IndexError, ValueError, TypeError):
+                return snippet[:_PREVIEW_CHARS], bool(info.get("snippet")), labels
+        body = "\n\n".join(parts)
+        if not body and snippet:
+            return snippet[:_PREVIEW_CHARS], True, labels
+        return body[:_PREVIEW_CHARS], len(body) > _PREVIEW_CHARS, labels
+
+    def inbox_project_label(self, profile: GmailInboxProfile, label_id: str) -> dict:
+        return self._execute_inbox(profile, lambda s: s.users().labels().get(
+            userId="me", id=label_id, fields="id,name,type",
+        ))
+
+    def inbox_message_metadata(self, profile: GmailInboxProfile, message_id: str) -> GmailInboxMetadata:
+        result = self._execute_inbox(profile, lambda s: s.users().messages().get(
+            userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject"],
+            fields="internalDate,historyId,labelIds,payload(headers)",
+        ))
+        headers = {header["name"].casefold(): header["value"] for header in result.get("payload", {}).get("headers", [])}
+        subject = headers.get("subject", "")
+        sender = parseaddr(headers.get("from", ""))[1].strip().casefold()
+        try:
+            subject = str(make_header(decode_header(subject)))
+        except (HeaderParseError, LookupError, ValueError):
+            pass
+        date = datetime.fromtimestamp(int(result["internalDate"]) / 1000, timezone.utc).replace(tzinfo=None)
+        # Do not truncate a malformed address into a potentially valid rule match.
+        return GmailInboxMetadata(sender if len(sender) <= 255 else "", subject, date,
+                                  frozenset(result.get("labelIds", [])), str(result.get("historyId") or ""))
+
+    def inbox_message_rfc_id(self, profile: GmailInboxProfile, message_id: str) -> str | None:
+        result = self._execute_inbox(profile, lambda s: s.users().messages().get(
+            userId="me", id=message_id, format="metadata", metadataHeaders=["Message-ID"],
+            fields="payload(headers(name,value))",
+        ))
+        values = [header.get("value", "") for header in result.get("payload", {}).get("headers", [])
+                  if header.get("name", "").casefold() == "message-id"]
+        if len(values) != 1:
+            return None
+        # Only embed an unambiguous msg-id token in Gmail's search grammar.
+        value = values[0].strip()
+        match = re.fullmatch(r"<([A-Za-z0-9._+\-=]+@[A-Za-z0-9.-]+)>", value) if len(value) <= 512 else None
+        return match[1] if match else None
+
+    def route_inbox_message(self, profile: GmailInboxProfile, message_id: str, label_id: str) -> frozenset[str]:
+        result = self._execute_inbox(profile, lambda s: s.users().messages().modify(
+            userId="me", id=message_id, body={"addLabelIds": [label_id], "removeLabelIds": ["INBOX"]},
+            fields="labelIds",
+        ))
+        return frozenset(result.get("labelIds", []))
 
     # ------------------------------------------------------------------ send
     def get_profile_email(self) -> str:

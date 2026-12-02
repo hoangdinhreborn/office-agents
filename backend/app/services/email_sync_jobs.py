@@ -6,7 +6,10 @@ from queue import Queue
 from uuid import uuid4
 import logging
 
+from sqlalchemy import select, update
+
 from app.database.database import SessionLocal
+from app.database.models import ProjectRecord
 from app.services.email_ingest import sync_project_emails
 
 logger = logging.getLogger(__name__)
@@ -61,8 +64,23 @@ def _run(project_id, job_id):
     update(status="running")
     try:
         with SessionLocal() as db:
-            result = sync_project_emails(db, project_id, limit=20, progress=lambda value: update(result=deepcopy(value)))
+            result = _sync_project_job(db, project_id, progress=lambda value: update(result=deepcopy(value)))
         update(status="complete", result=result)
     except Exception:
         logger.warning("Email sync job failed project_id=%s", project_id)
         update(status="error", error="Lượt đồng bộ bị gián đoạn. Các email đã lưu được giữ lại; kiểm tra OAuth, PDF/OCR và provider.")
+
+
+def _sync_project_job(db, project_id, *, progress=None):
+    requested = db.scalar(select(ProjectRecord.inbox_sync_requested_at).where(ProjectRecord.id == project_id))
+    db.rollback()
+    result = sync_project_emails(db, project_id, limit=20, progress=progress)
+    # Inference errors do not make already imported metadata eligible for another
+    # automatic analysis. Persistence errors keep the Inbox import wake-up live.
+    if requested is not None and not any(error.get("step") == "save" for error in result.get("errors", [])):
+        db.execute(update(ProjectRecord).where(
+            ProjectRecord.id == project_id,
+            ProjectRecord.inbox_sync_requested_at == requested,
+        ).values(inbox_sync_requested_at=None))
+        db.commit()
+    return result
