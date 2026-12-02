@@ -5,6 +5,7 @@ import {
   IconArchiveFilled,
   IconFileTypePdf,
   IconLoader2,
+  IconNotes,
   IconPlus,
   IconRefresh,
   IconTag,
@@ -23,10 +24,12 @@ import { memberEmailSchema, truncate30 } from '../utils/format';
 import { ChatPanel } from './ChatPanel';
 import { InboxRulesEditor, inboxRuleError } from './InboxRulesEditor';
 import { PdfViewerPanel } from './PdfViewerPanel';
+import { countPendingProjectDrafts, ProjectDraftsDialog } from './ProjectDraftsDialog';
 import { ResourcePanel } from './ResourcePanel';
 
 export function ProjectDetailPage() {
   const projects = useWorkspaceStore((s) => s.projects);
+  const chatSessions = useWorkspaceStore((s) => s.chatSessions);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const rightTabOpen = useWorkspaceStore((s) => s.rightTabOpen);
   const pdfViewer = useWorkspaceStore((s) => s.pdfViewer);
@@ -160,7 +163,17 @@ export function ProjectDetailPage() {
     resizeRightPane(isPdfWide ? minRightWidth : expandedPdfWidth);
   }, [isPdfWide, minRightWidth, resizeRightPane]);
 
+  const [draftsOpen, setDraftsOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+
+  const pendingDraftCount = useMemo(
+    () => (project ? countPendingProjectDrafts(project, chatSessions) : 0),
+    [project, chatSessions]
+  );
+
+  useEffect(() => {
+    setDraftsOpen(false);
+  }, [activeProjectId]);
   const [savingConfig, setSavingConfig] = useState(false);
   const [savingLabel, setSavingLabel] = useState(false);
   const [configDraft, setConfigDraft] = useState<ProjectConfig | null>(null);
@@ -278,6 +291,33 @@ export function ProjectDetailPage() {
             }`}
           >
             <IconFileTypePdf size={19} stroke={1.75} />
+          </button>
+
+          {/* Bản nháp button (between PDF and Tài nguyên) */}
+          <button
+            type="button"
+            aria-label="Mở danh sách bản nháp đề xuất và lịch chưa chốt"
+            aria-expanded={draftsOpen}
+            onClick={() => setDraftsOpen(true)}
+            className={`h-10 px-4 rounded-[var(--ds-radius-sm)] text-[14px] leading-[20px] font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              draftsOpen
+                ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] hover:bg-[var(--primary-btn-hover)]'
+                : 'bg-[var(--surface-card)] text-[var(--text-body)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
+            }`}
+          >
+            <IconNotes size={18} stroke={1.75} className="shrink-0" />
+            <span className="hidden sm:inline">Bản nháp</span>
+            {pendingDraftCount > 0 && (
+              <span
+                className={`min-w-[20px] h-5 px-1.5 rounded-[var(--ds-radius-xs)] text-[12px] leading-[16px] font-semibold inline-flex items-center justify-center tabular-nums ${
+                  draftsOpen
+                    ? 'bg-[var(--accent)] text-[var(--primary-500)]'
+                    : 'bg-[var(--surface-control)] text-[var(--accent-ink)]'
+                }`}
+              >
+                {pendingDraftCount}
+              </span>
+            )}
           </button>
 
           {/* Tài nguyên button (archive icon: filled when resource list active, outline otherwise) */}
@@ -413,6 +453,13 @@ export function ProjectDetailPage() {
           </>
         )}
       </div>
+
+      {/* Project Drafts Dialog (proposed email/solution drafts & unapproved calendar drafts) */}
+      <ProjectDraftsDialog
+        open={draftsOpen}
+        onClose={() => setDraftsOpen(false)}
+        project={project}
+      />
 
       {/* Project Configuration Dialog */}
       {configOpen && configDraft && (

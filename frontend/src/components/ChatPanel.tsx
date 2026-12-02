@@ -9,7 +9,6 @@ import {
   IconFileTypePdf,
   IconLoader2,
   IconMail,
-  IconPaperclip,
   IconQuote,
   IconQuoteFilled,
   IconSettings2,
@@ -26,13 +25,10 @@ import remarkGfm from 'remark-gfm';
 import { resolvePdfCitationTarget } from '../data/mockPdfDocuments';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import { getWeekGroupKey } from '../utils/format';
-import { ApiError, apiRequest, projectPath } from '../lib/api-client';
-import { MAX_REPLY_ATTACHMENT_BYTES } from '../lib/email-reply-api';
-import { chatEmailDraftSchema } from '../lib/chat-stream';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { CalendarDraftItem, ChatEmailDraft, ChatToolName, ModelItem, Project } from '../types/workspace';
+import type { CalendarDraftItem, ChatToolName, ModelItem, Project } from '../types/workspace';
 import { CalendarDraftDialog } from './CalendarDraftForm';
-import { EmailBodyEditor, plainEmailHtml, type EmailBody } from './EmailBodyEditor';
+import { ChatEmailDraftCard } from './ChatEmailDraftCard';
 import {
   CitationMarkdown,
   extractCitationEntries,
@@ -98,134 +94,6 @@ function getComposerTrigger(editor: HTMLDivElement) {
 interface ChatPanelProps {
   project: Project;
   onMeasureMinWidth?: (minWidth: number) => void;
-}
-
-function ChatEmailDraftCard({ draft, projectId }: { draft: ChatEmailDraft; projectId: string }) {
-  const formRef = useRef<HTMLFormElement>(null);
-  const uploadRef = useRef<HTMLInputElement>(null);
-  const [state, setState] = useState(draft);
-  const [editorBody, setEditorBody] = useState<EmailBody>({ text: draft.body, html: draft.body_html });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(draft.error);
-  const [uploads, setUploads] = useState<File[]>([]);
-  const checkOnly = state.status === 'sending' || state.status === 'uncertain';
-  const sent = state.status === 'sent';
-  const fieldClass = 'w-full rounded-[8px] bg-[var(--surface-control)] p-2 text-[13px]';
-  const canEdit = !busy && !sent && !checkOnly;
-  const needsReselect = state.status === 'failed' && Boolean(state.files?.length) && !uploads.length;
-  const addUploads = (files: File[]) => {
-    const next = [...uploads];
-    for (const file of files) {
-      if (!next.some((item) => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) next.push(file);
-    }
-    if (next.length > 20 || next.reduce((total, file) => total + file.size, 0) > MAX_REPLY_ATTACHMENT_BYTES) {
-      setError('Tối đa 20 tệp, tổng dung lượng không quá 18 MiB.');
-      return;
-    }
-    setError(null);
-    setUploads(next);
-  };
-  const act = async () => {
-    if (busy || sent || needsReselect || !formRef.current) return;
-    if (!checkOnly && !formRef.current.reportValidity()) return;
-    const fields = new FormData(formRef.current);
-    const request = {
-      to: String(fields.get('to') || '').split(/[,;\s]+/).filter(Boolean),
-      subject: String(fields.get('subject') || ''),
-      body: editorBody.text,
-      body_html: editorBody.html || plainEmailHtml(editorBody.text),
-    };
-    if (!checkOnly && (!request.to.length || !request.subject.trim() || !request.body.trim())) {
-      setError('Nhập người nhận, tiêu đề và nội dung email.');
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const path = projectPath(`/api/chat/email-drafts/${draft.id}/${checkOnly ? 'check' : 'send'}`, projectId);
-      const payload = new FormData();
-      if (!checkOnly) {
-        payload.set('payload', JSON.stringify(request));
-        for (const file of uploads) payload.append('files', file);
-      }
-      const next = chatEmailDraftSchema.parse(await apiRequest(path, { method: 'POST', body: checkOnly ? undefined : payload }));
-      setState(next);
-      if (next.status === 'sent') {
-        setEditorBody({ text: next.body, html: next.body_html });
-        setUploads([]);
-      }
-      setError(next.error);
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status < 500) {
-        setError(cause.message);
-      } else {
-        setState((current) => ({ ...current, status: 'uncertain' }));
-        setError('Chưa xác nhận được kết quả gửi. Hãy kiểm tra lại.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <details className="w-full rounded-[10px] border border-[var(--border)] p-3 text-[13px]">
-      <summary className="cursor-pointer font-semibold">{sent ? 'Đã gửi email' : 'Rà soát email'} · {state.subject}</summary>
-      <form ref={formRef} className="mt-3 flex flex-col gap-2" onSubmit={(event) => event.preventDefault()}>
-        <fieldset key={sent ? 'sent' : 'review'} disabled={busy || sent || checkOnly} className="flex min-w-0 flex-col gap-2">
-          {state.all_project_members ? (
-            <details className="rounded-[8px] border border-[var(--border)] p-2">
-              <summary className="cursor-pointer">Đến · <span className="font-semibold text-[var(--accent-ink)]">@all</span> · Xem người nhận</summary>
-              <input name="to" aria-label="Đến" className={`${fieldClass} mt-2`} defaultValue={state.to.join(', ')} />
-            </details>
-          ) : <label>Đến<input name="to" className={fieldClass} defaultValue={state.to.join(', ')} required /></label>}
-          <label>Tiêu đề<input name="subject" className={fieldClass} defaultValue={state.subject} maxLength={500} required /></label>
-          <div className="flex flex-col gap-1">
-            <span>Nội dung email</span>
-            <EmailBodyEditor value={editorBody} onChange={setEditorBody} disabled={busy || sent || checkOnly} />
-          </div>
-        </fieldset>
-        {canEdit && (
-          <div className="flex items-center gap-2">
-            <input ref={uploadRef} type="file" multiple hidden onChange={(event) => {
-              addUploads(Array.from(event.currentTarget.files || []));
-              event.currentTarget.value = '';
-            }} />
-            <button type="button" onClick={() => uploadRef.current?.click()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--surface-control)] px-2.5 py-1.5">
-              <IconPaperclip size={16} aria-hidden="true" /> Đính kèm tệp
-            </button>
-          </div>
-        )}
-        {(uploads.length > 0 || Boolean(state.files?.length)) && (
-          <ul aria-label="Tệp đính kèm" className="flex flex-wrap gap-1.5">
-            {(uploads.length ? uploads.map((file, index) => ({ id: String(index), name: file.name })) : state.files || []).map((file, index) => (
-              <li key={file.id} className="inline-flex min-w-0 items-center gap-1 rounded-[8px] bg-[var(--surface-control)] px-2 py-1">
-                <span className="truncate">{file.name}</span>
-                {canEdit && uploads.length > 0 && (
-                  <button type="button" aria-label={`Gỡ ${file.name}`} className="cursor-pointer p-1" onClick={() => setUploads((current) => current.filter((_, i) => i !== index))}>
-                    <IconX size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {needsReselect && (
-          <p className="text-[var(--warning-fg)]">
-            Chọn lại tệp để gửi. <button type="button" className="underline" onClick={() => setState((current) => ({ ...current, files: [] }))}>Bỏ các tệp cũ</button>
-          </p>
-        )}
-        <div className="flex items-center justify-end gap-3">
-          {error && <span role="alert" className="text-[var(--warning-fg)]">{error}</span>}
-          {sent ? <span role="status">Đã gửi qua Gmail</span> : (
-            <button type="button" disabled={busy || needsReselect} onClick={() => void act()}
-              className="cursor-pointer rounded-[8px] bg-[#FCA311] px-3 py-2 font-semibold text-[#14213D] disabled:opacity-50">
-              {busy ? (checkOnly ? 'Đang kiểm tra…' : 'Đang gửi…') : checkOnly ? 'Kiểm tra kết quả' : 'Gửi email'}
-            </button>
-          )}
-        </div>
-      </form>
-    </details>
-  );
 }
 
 export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
@@ -848,7 +716,7 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
                 document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
               }}
               onDrop={(event) => event.preventDefault()}
-              className="min-h-[40px] max-h-[184px] overflow-y-auto no-scrollbar whitespace-pre-wrap break-words py-2 px-1 text-[16px] leading-[24px] text-[var(--text)]"
+              className="min-h-[40px] max-h-[184px] overflow-y-auto no-scrollbar whitespace-pre-wrap break-words py-2 px-1 text-[16px] leading-[24px] text-[var(--text)] outline-none focus:outline-none focus-visible:outline-none"
             />
           </div>
 

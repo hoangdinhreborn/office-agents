@@ -12,6 +12,7 @@ import { MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import type {
   CalendarEvent,
   ChatAttachments,
+  ChatEmailDraft,
   ChatMessage,
   ChatSession,
   LocalLlmConfig,
@@ -176,6 +177,7 @@ interface WorkspaceState {
   updateLocalLlmConfig: (patch: Partial<LocalLlmConfig>) => void;
   rollbackRlAdapter: () => void;
   sendChatMessage: (content: string, attachments?: ChatAttachments) => Promise<boolean>;
+  updateChatEmailDraft: (projectId: string, messageId: string, draft: ChatEmailDraft) => void;
   setMessageFeedback: (sessionId: string, messageId: string, feedback: 'up' | 'down') => void;
 
   // Actions — Toasts
@@ -896,6 +898,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return posted;
     }
     finally { set({ isAgentResponding: false }); }
+  },
+
+  updateChatEmailDraft: (projectId, messageId, draft) => {
+    set((state) => ({
+      chatSessions: state.chatSessions.map((session) =>
+        session.projectId !== projectId
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message) =>
+                message.id === messageId || message.emailDraft?.id === draft.id
+                  ? { ...message, emailDraft: draft }
+                  : message
+              ),
+            }
+      ),
+    }));
   },
 
   setMessageFeedback: async (sessionId, messageId, feedback) => {

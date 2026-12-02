@@ -74,6 +74,7 @@ regions:
         children:
           - {el: select, label: Chuyển dự án, shape: outline, action: navigate(project)}
           - {el: icon-button, icon: file-type-pdf, aria: Mở báo cáo PDF tổng quan, shape: ghost, action: open(report)}
+          - {el: button, label: Bản nháp, shape: ghost, action: open(project-drafts)}
           - {el: button, label: Tài nguyên, shape: ghost, action: toggle(inspector)}
           - {el: icon-button, icon: adjustments, aria: Cấu hình dự án, shape: outline, action: open(project-configuration)}
       chat:
@@ -113,6 +114,15 @@ regions:
           - {el: region, role: pdf-page-viewport}
 
 overlays:
+  project-drafts:
+    type: dialog
+    layer: 4
+    placement: center
+    scroll_owner: list
+    states: {loading: mirror draft row skeletons, empty: Chưa có bản nháp đang chờ chốt, error: Thử lại danh sách nháp lịch}
+    children:
+      - {el: tablist, role: draft-type-filter, items: [Đề xuất, Lịch chưa chốt]}
+      - {el: list, role: pending-draft-rows}
   calendar-review:
     type: dialog
     layer: 4
