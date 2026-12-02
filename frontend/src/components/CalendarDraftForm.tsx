@@ -2,6 +2,7 @@ import { IconDots, IconLoader2, IconX } from '@tabler/icons-react';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { AlertDialog, Dialog } from 'radix-ui';
 import * as api from '../lib/calendar-api';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import { ApiError } from '../lib/api-client';
 import { googleLoginUrl } from '../lib/google-auth-api';
 import type { CalendarConflict, CalendarDraftItem, RepeatOption, ScheduleDraft } from '../types/workspace';
@@ -27,6 +28,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   projectId: string; resourceId?: string | null; initialDrafts?: CalendarDraftItem[];
   ref?: Ref<{ requestClose: () => void }>; onClose?: () => void;
 }) {
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[projectId] ?? EMPTY_SECRETS);
   const refresh = useWorkspaceStore((s) => s.refreshCalendarData);
   const addToast = useWorkspaceStore((s) => s.addToast);
   const [items, setItems] = useState(initialDrafts);
@@ -55,7 +57,13 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
   const locked = Boolean(item?.eventId);
   const suggestedEnd = !locked && draftInput.date && !draftInput.allDay && !draftInput.endTime
     ? suggestedEndTime(draftInput.startTime) : '';
-  const draft = suggestedEnd ? { ...draftInput, endTime: suggestedEnd } : draftInput;
+  const draft = {
+    ...draftInput,
+    title: detokenizeText(draftInput.title, secrets),
+    description: detokenizeText(draftInput.description, secrets),
+    endTime: suggestedEnd || draftInput.endTime,
+  };
+  const hasResolvedFields = draftInput.title !== draft.title || draftInput.description !== draft.description;
   const complete = Boolean(draft.title.trim() && draft.date && (!draft.hasDeadline || draft.deadlineDate)
     && (draft.allDay || (draft.startTime && draft.endTime && draft.endTime > draft.startTime)));
   const draftKey = JSON.stringify([projectId, item?.eventId, draft.date, draft.startTime, draft.endTime, draft.allDay, complete, checkNonce]);
@@ -106,7 +114,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
     setItems((old) => [next, ...old.filter((row) => row.id !== next.id)]);
   };
   const persist = async () => {
-    if (item && !dirty && !suggestedEnd) return item;
+    if (item && !dirty && !suggestedEnd && !hasResolvedFields) return item;
     const saved = await api.saveDraft(projectId, resourceId, item, draft);
     accept(saved); return saved;
   };
@@ -187,7 +195,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
     {(items.length > 1 || resourceId) && <div className="flex items-center gap-2 flex-wrap">
       {items.length > 1 && <select aria-label="Chọn nháp lịch" disabled={busy} value={item?.id || ''} className={`${inputClass} flex-1`}
         onChange={(e) => { if (dirty) { setError('Lưu hoặc bỏ thay đổi trước khi chuyển nháp.'); return; } const next = items.find((row) => row.id === e.target.value); if (next) accept(next); }}>
-        {items.map((row, index) => <option key={row.id} value={row.id}>{row.draft.title || `Nháp ${index + 1}`}{row.draft.isApproved ? ' · Đã duyệt' : ''}</option>)}
+        {items.map((row, index) => <option key={row.id} value={row.id}>{detokenizeText(row.draft.title, secrets) || `Nháp ${index + 1}`}{row.draft.isApproved ? ' · Đã duyệt' : ''}</option>)}
       </select>}
       {resourceId && <button type="button" disabled={busy} onClick={() => void extract()} className="text-[12px] font-semibold text-[var(--accent-ink)] disabled:opacity-50 cursor-pointer">Trích xuất từ nguồn</button>}
     </div>}
@@ -251,7 +259,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
       </p>}
       {conflicts.length > 0 && <div className="rounded-[8px] p-3 bg-[var(--warning-bg)] text-[var(--warning-fg)]">
         <p className="font-semibold">Trùng khung giờ với lịch hiện có:</p>
-        <ul className="list-disc pl-4">{conflicts.map((c) => <li key={`${c.source}:${c.id}`}>{c.title} · {new Date(c.startTime).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}{c.allDay ? ' · Cả ngày' : ''}</li>)}</ul>
+        <ul className="list-disc pl-4">{conflicts.map((c) => <li key={`${c.source}:${c.id}`}>{detokenizeText(c.title, secrets)} · {new Date(c.startTime).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}{c.allDay ? ' · Cả ngày' : ''}</li>)}</ul>
         <label className="flex items-center gap-2 mt-2"><input type="checkbox" checked={allowConflicts} onChange={(e) => setAllowConflicts(e.target.checked)} />Tôi vẫn muốn tạo lịch vào khung giờ này</label>
       </div>}
     </div>}
@@ -276,7 +284,7 @@ export function CalendarDraftForm({ projectId, resourceId = null, initialDrafts 
       {step === 2 && <button type="button" disabled={busy} onClick={() => goToStep(1)} className="h-9 rounded-[var(--ds-radius-sm)] px-3 text-[13px] hover:bg-[var(--surface-control)]">Quay lại</button>}
       {step === 1 && <button type="button" disabled={busy} onClick={() => goToStep(2)}
         className={`h-9 rounded-[var(--ds-radius-sm)] px-4 text-[13px] font-semibold ${locked ? 'border border-[var(--border)]' : 'bg-[var(--accent)] text-[var(--primary-500)]'}`}>Tiếp tục</button>}
-      {(step === 2 || locked) && !draft.isApproved && item?.operationStatus !== 'deleting' && <button type="button" disabled={busy || (!locked && (!complete || checking || checkedKey !== draftKey || Boolean(checkError) || (conflicts.length > 0 && !allowConflicts)))} onClick={() => void approve()} className="h-9 px-4 rounded-[8px] bg-[#FCA311] text-[#14213D] text-[13px] font-semibold disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer">
+      {(step === 2 || locked) && !draft.isApproved && item?.operationStatus !== 'deleting' && <button type="button" disabled={busy || (!locked && (!complete || checking || checkedKey !== draftKey || Boolean(checkError) || (conflicts.length > 0 && !allowConflicts)))} onClick={() => void approve()} className="h-9 px-4 rounded-[8px] bg-[var(--accent)] text-[var(--primary-500)] text-[13px] font-semibold disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer">
         {busy && <IconLoader2 size={15} className="animate-spin" />}{locked ? 'Kiểm tra lại kết quả' : 'Duyệt và tạo lịch'}
       </button>}
     </div>
@@ -308,9 +316,16 @@ export function CalendarDraftDialog({ projectId, drafts, onClose }: { projectId:
       <Dialog.Content
         onCloseAutoFocus={(event) => { event.preventDefault(); if (opener.current instanceof HTMLElement) opener.current.focus(); }}
         aria-describedby={undefined}
-        className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-[640px] max-h-[85dvh] -translate-x-1/2 -translate-y-1/2 scroll-area rounded-[16px] bg-[var(--surface)] text-[var(--text)] p-5 space-y-4">
-        <div className="flex justify-between items-center"><Dialog.Title className="font-semibold text-[18px]">Rà soát và duyệt lịch</Dialog.Title><Dialog.Close aria-label="Đóng nháp lịch" className="p-2 cursor-pointer"><IconX size={18} /></Dialog.Close></div>
-        <CalendarDraftForm ref={form} projectId={projectId} initialDrafts={drafts} onClose={onClose} />
+        className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-[640px] h-[min(640px,85dvh)] -translate-x-1/2 -translate-y-1/2 rounded-[var(--ds-radius-xl)] bg-[var(--surface)] text-[var(--text)] flex flex-col gap-4 p-5 elevated-container">
+        <div className="flex shrink-0 items-center justify-between">
+          <Dialog.Title className="text-lg font-semibold">Rà soát và duyệt lịch</Dialog.Title>
+          <Dialog.Close aria-label="Đóng nháp lịch" className="inline-flex size-9 shrink-0 items-center justify-center rounded-[var(--ds-radius-sm)] p-0 text-[var(--text-muted)] hover:bg-[var(--surface-control-hover)] hover:text-[var(--text)] cursor-pointer">
+            <IconX size={18} className="shrink-0" />
+          </Dialog.Close>
+        </div>
+        <div className="scroll-area -mx-1.5 min-h-0 flex-1 px-1.5 py-1">
+          <CalendarDraftForm ref={form} projectId={projectId} initialDrafts={drafts} onClose={onClose} />
+        </div>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

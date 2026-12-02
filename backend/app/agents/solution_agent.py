@@ -6,6 +6,7 @@ import time
 from typing import List, Optional
 
 from app.llm.ollama import chat_with_llm_safe, LLMResponse
+from app.services.secret_box import with_secret_guidance
 from app.llm.prompts import SYSTEM_SOLUTION_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -152,7 +153,7 @@ class SolutionProposalAgent:
 
         response: LLMResponse = chat_with_llm_safe(
             message=prompt,
-            system_prompt=SYSTEM_SOLUTION_PROMPT,
+            system_prompt=with_secret_guidance(SYSTEM_SOLUTION_PROMPT, prompt),
             model=self.model,
             temperature=0.4,
             timeout_secs=180.0,

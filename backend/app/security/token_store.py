@@ -3,6 +3,8 @@ import json
 import logging
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any, Dict, Optional, Union
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
@@ -22,17 +24,24 @@ class SecureTokenStore:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.key_file = self.storage_dir / ".master_key"
         self._cipher: Optional[Fernet] = None
+        self._cipher_lock = Lock()
 
     def _get_cipher(self) -> Fernet:
         if self._cipher is not None:
             return self._cipher
 
+        with self._cipher_lock:
+            if self._cipher is None:
+                self._cipher = self._load_cipher()
+            return self._cipher
+
+    def _load_cipher(self) -> Fernet:
         env_key = os.getenv("TOKEN_ENCRYPTION_KEY")
         if env_key and len(env_key.strip()) > 0:
             try:
                 # Use key directly or derive 32-byte urlsafe base64
                 if len(env_key.strip()) == 44:
-                    self._cipher = Fernet(env_key.strip().encode())
+                    return Fernet(env_key.strip().encode())
                 else:
                     kdf = PBKDF2HMAC(
                         algorithm=hashes.SHA256(),
@@ -41,26 +50,26 @@ class SecureTokenStore:
                         iterations=100000,
                     )
                     derived = base64.urlsafe_b64encode(kdf.derive(env_key.strip().encode()))
-                    self._cipher = Fernet(derived)
-                return self._cipher
+                    return Fernet(derived)
             except Exception as e:
                 logger.warning(f"Không thể khởi tạo Fernet từ TOKEN_ENCRYPTION_KEY: {e}")
 
-        # Local machine master key fallback
-        if self.key_file.exists():
-            key_data = self.key_file.read_bytes().strip()
-            self._cipher = Fernet(key_data)
-        else:
-            generated_key = Fernet.generate_key()
-            self.key_file.write_bytes(generated_key)
-            try:
-                # Attempt to restrict permissions on POSIX systems
-                os.chmod(self.key_file, 0o600)
-            except Exception:
-                pass
-            self._cipher = Fernet(generated_key)
-
-        return self._cipher
+        # Publish a complete, owner-only key atomically so concurrent workers
+        # encrypt against the same master key even on first startup.
+        if not self.key_file.exists():
+            with NamedTemporaryFile(dir=self.storage_dir, delete=False) as handle:
+                temporary = Path(handle.name)
+                try:
+                    handle.write(Fernet.generate_key())
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    try:
+                        os.link(temporary, self.key_file)
+                    except FileExistsError:
+                        pass
+                finally:
+                    temporary.unlink(missing_ok=True)
+        return Fernet(self.key_file.read_bytes().strip())
 
     def encrypt_secret(self, value: str) -> str:
         return self._get_cipher().encrypt(value.encode("utf-8")).decode("ascii")

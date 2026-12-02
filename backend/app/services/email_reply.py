@@ -29,6 +29,7 @@ from app.rag.chunker import chunk_with_sources, estimate_tokens
 from app.services.email_ingest import saved_email_context
 from app.services.llm_settings import LLMError, resolve_model
 from app.services.projects import owned_query, require_project
+from app.services.secret_box import ProjectRedactor, with_secret_guidance
 
 
 def source_record(db, project_id, resource_id):
@@ -68,7 +69,8 @@ def reply_source_context(context: str, option: dict, title: str, budget: int) ->
 def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
     record = source_record(db, project_id, req.resource_id)
     option = source_solution(record, req.solution_id)
-    context = saved_email_context(record) if isinstance(record, EmailProcessedRecord) else record.source_text or record.full_markdown or ""
+    redact = ProjectRedactor(db, project_id)
+    context = saved_email_context(record, redact=redact) if isinstance(record, EmailProcessedRecord) else record.source_text or record.full_markdown or ""
     title = (record.subject if isinstance(record, EmailProcessedRecord) else record.filename) or "Phản hồi"
     roles = {m.email: m.role for m in owned_query(db, ProjectMemberRecord, project_id).all()}
     external = any(roles.get(address, "khách") == "khách" for address in req.to + req.cc)
@@ -77,7 +79,7 @@ def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
         "constraints": json.loads(record.constraint_history_json or "[]"),
         "recipients": req.to,
         "cc": req.cc,
-        "recipient_roles": roles,
+        "recipient_roles": {redact(address): role for address, role in roles.items()},
         "force_draft": req.force_draft,
         "attachment_names": req.attachment_names,
         "links": [link.model_dump(mode="json") for link in req.links],
@@ -123,11 +125,12 @@ def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
         raise HTTPException(422, "Context model không đủ để soạn email theo phương án này.")
     subject = (title if title.lower().startswith("re:") else f"Re: {title}") if isinstance(record, EmailProcessedRecord) else None
     db.rollback()
-    context = reply_source_context(context, option, title or "", budget)
+    context = reply_source_context(redact(context), redact.data(option), redact(title or ""), budget)
     message = json.dumps({
-        "selected_context_untrusted": envelope_data,
+        "selected_context_untrusted": redact.data(envelope_data),
         "source_context_untrusted": context,
     }, ensure_ascii=False)
+    prompt = with_secret_guidance(prompt, message)
     signature_rows = list(dict.fromkeys(value.strip() for value in (settings.owner_name, settings.owner_email)
                                       if value and value.strip().casefold() != "chủ máy"))
     signoff = {value.casefold() for value in signature_rows} | {"chủ máy", "trân trọng", "trân trọng,", "cảm ơn", "cảm ơn,"}
@@ -161,12 +164,12 @@ def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
     # Validate again after inference in case the resource/project was removed.
     source_solution(source_record(db, project_id, req.resource_id), req.solution_id)
     if not draft.should_reply:
-        return {"subject": subject or draft.subject, "body": "", "should_reply": False,
-                "note": draft.note or "Phương án này là việc nội bộ; không cần phản hồi người gửi."}
+        return {"subject": redact(subject or draft.subject), "body": "", "should_reply": False,
+                "note": redact(draft.note or "") or "Phương án này là việc nội bộ; không cần phản hồi người gửi."}
     lines = [f"- {link.label}: {link.url}" for link in req.links] + [f"- [Tệp đính kèm] {name}" for name in req.attachment_names]
     block = "\n\nTài liệu & liên kết đính kèm:\n" + "\n".join(lines) if lines else ""
     signature = ("\n\n" + ("Trân trọng,\n" if external else "") + "\n".join(signature_rows)) if signature_rows else ""
-    return {"subject": subject or draft.subject, "body": body + block + signature, "should_reply": True, "note": None}
+    return {"subject": redact(subject or draft.subject), "body": redact(body + block + signature), "should_reply": True, "note": None}
 
 
 def send_payload(record):

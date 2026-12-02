@@ -1,4 +1,6 @@
-import type { ComponentProps } from 'react';
+import { useMemo, type ComponentProps } from 'react';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
+import type { ProjectSecret } from '../types/workspace';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -21,12 +23,34 @@ export function safeMarkdownUrlTransform(url: string): string {
   return isSafeMarkdownHref(url) ? url : '';
 }
 
-type SafeMarkdownProps = Omit<ComponentProps<typeof ReactMarkdown>, 'disallowedElements' | 'urlTransform'>;
+type SafeMarkdownProps = Omit<ComponentProps<typeof ReactMarkdown>, 'disallowedElements' | 'urlTransform'> & {
+  secrets?: ProjectSecret[];
+};
 
-export function SafeMarkdown({ components, remarkPlugins, ...rest }: SafeMarkdownProps) {
+type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] };
+
+function revealSecretText(secrets: ProjectSecret[]) {
+  return () => {
+    function visit(node: MarkdownNode) {
+      if (node.value && (node.type === 'text' || node.type === 'inlineCode' || node.type === 'code')) {
+        node.value = detokenizeText(node.value, secrets);
+      }
+      node.children?.forEach(visit);
+    }
+    return visit;
+  };
+}
+
+export function SafeMarkdown({ components, remarkPlugins, secrets = EMPTY_SECRETS, ...rest }: SafeMarkdownProps) {
+  // Resolve tokens in text nodes after parsing. Secret values cannot become
+  // Markdown syntax, links, or HTML attributes.
+  const plugins = useMemo(() => [
+    ...(remarkPlugins ?? [remarkGfm]),
+    ...(secrets.length ? [revealSecretText(secrets)] : []),
+  ], [remarkPlugins, secrets]);
   return (
     <ReactMarkdown
-      remarkPlugins={remarkPlugins ?? [remarkGfm]}
+      remarkPlugins={plugins}
       disallowedElements={[...SAFE_MARKDOWN_DISALLOWED_ELEMENTS]}
       urlTransform={safeMarkdownUrlTransform}
       components={{

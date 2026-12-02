@@ -8,6 +8,7 @@ from typing import List, Optional, Union
 
 from app.llm.ollama import chat_with_llm_safe, LLMResponse
 from app.llm.prompts import SYSTEM_SUMMARY_PROMPT, CITATION_RULES
+from app.services.secret_box import redact_intermediate, with_secret_guidance
 from app.config import settings
 from app.rag.chunker import TextChunk, chunk_with_sources, estimate_tokens
 from app.rag.pdf_loader import load_pdf
@@ -135,6 +136,7 @@ class DocumentSummaryAgent:
                           "Khi nguồn có dấu --- Trang X ---, trích dẫn có trang và đoạn nguyên văn theo QUY ƯỚC NGUỒN cho các ý tương ứng; "
                           "chỉ dùng số trang có trong nguồn, không bịa số trang. Nếu không có thông tin "
                           "cho một phần, ghi rõ Không có thông tin trong tài liệu.")
+        summary_prompt = with_secret_guidance(summary_prompt, text, document_title or "")
         title_prefix = f"Tài liệu: '{document_title}'\n\n" if document_title else ""
         logger.info(f"Bắt đầu tóm tắt '{document_title or 'văn bản'}' (~{tokens} tokens)...")
 
@@ -182,7 +184,7 @@ class DocumentSummaryAgent:
             )
             map_res = chat_with_llm_safe(
                 message=map_prompt,
-                system_prompt="Bạn trích xuất dữ kiện, quyết định và hạn chót; tối đa 12 gạch đầu dòng. Giữ mã nguồn, con số, nguồn trang; không suy diễn." + CITATION_RULES,
+                system_prompt=with_secret_guidance("Bạn trích xuất dữ kiện, quyết định và hạn chót; tối đa 12 gạch đầu dòng. Giữ mã nguồn, con số, nguồn trang; không suy diễn." + CITATION_RULES, chunk.text),
                 model=self.model,
                 timeout_secs=120.0,
             )
@@ -191,7 +193,7 @@ class DocumentSummaryAgent:
 
             if map_res.thought:
                 accumulated_thoughts.append(f"[Đoạn {chunk.chunk_index + 1}]: {map_res.thought}")
-            chunk_summaries.append(f"### Điểm chính phần {chunk.chunk_index + 1}:\n{map_res.content}")
+            chunk_summaries.append(f"### Điểm chính phần {chunk.chunk_index + 1}:\n{redact_intermediate(map_res.content)}")
 
         # Reduce stage
         reduce_input = "\n\n".join(chunk_summaries)
@@ -200,10 +202,10 @@ class DocumentSummaryAgent:
             for chunk in chunk_with_sources(reduce_input, settings.pdf_chunk_tokens, settings.pdf_chunk_overlap_tokens):
                 note = chat_with_llm_safe(
                     message="Hợp nhất các dữ kiện sau, bỏ ý trùng do overlap, tối đa 450 tokens. Giữ nguồn cho mỗi ý, tên/mã, con số, quyết định và hạn chót:\n" + chunk.text,
-                    system_prompt="Bạn chỉ rút gọn dữ kiện đã có, không bổ sung dữ kiện hoặc nguồn mới.\n" + CITATION_RULES,
+                    system_prompt=with_secret_guidance("Bạn chỉ rút gọn dữ kiện đã có, không bổ sung dữ kiện hoặc nguồn mới.\n" + CITATION_RULES, chunk.text),
                     model=self.model, timeout_secs=120.0,
                 )
-                notes.append(note.content)
+                notes.append(redact_intermediate(note.content))
             combined = "\n\n".join(notes)
             if estimate_tokens(combined) >= estimate_tokens(reduce_input):
                 raise LLMError("Provider chưa rút gọn được các phần tóm tắt vào ngân sách ngữ cảnh; chưa cắt bỏ dữ liệu để báo thành công.")

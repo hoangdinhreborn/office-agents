@@ -1,6 +1,7 @@
 import { DEFAULT_CUSTOM_RECURRENCE } from '../data/seedData';
-import type { MailResource, PdfPage, PdfResource, Project } from '../types/workspace';
+import type { MailResource, PdfPage, PdfResource, Project, ProjectSecret } from '../types/workspace';
 import { stripReportCitations } from './reportCitations';
+import { detokenizeText, EMPTY_SECRETS } from './secret-box';
 
 export const MAIL_OVERVIEW_REPORT_ID = '__mail-overview-report__';
 
@@ -11,7 +12,7 @@ export interface MailOverviewReport {
 }
 
 /** Display the same bounded daily memory that the server includes in every chat. */
-export function buildMailOverviewReport(project: Project): MailOverviewReport {
+export function buildMailOverviewReport(project: Project, secrets: ProjectSecret[] = EMPTY_SECRETS): MailOverviewReport {
   const memory = project.dailyOverview;
   const dateParts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
   const part = (type: Intl.DateTimeFormatPartTypes) => dateParts.find((item) => item.type === type)?.value || '';
@@ -24,7 +25,7 @@ export function buildMailOverviewReport(project: Project): MailOverviewReport {
       : 'Chưa có báo cáo email trong ngày. Đồng bộ email để cập nhật.',
   ].join('\n\n');
   const paragraphs = stripReportCitations(miniMarkdown).split(/\n\s*\n/).map((part) => part
-    .replace(/^#{1,6}\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()).filter(Boolean);
+    .replace(/^#{1,6}\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()).map((part) => detokenizeText(part, secrets)).filter(Boolean);
   // The PDF and preview share the canonical server report; no extra detail dumps.
   // The existing PDF renderer expects pre-paginated text. Keep ample room for
   // Vietnamese glyphs and paragraph spacing so it never silently clips a report.

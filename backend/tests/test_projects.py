@@ -50,7 +50,7 @@ def test_project_crud_members_config_and_reload(api):
     result = client.patch(f"/api/projects/{p['id']}", json={"title": "Dự án đổi tên", "icon": "rocket", "config": config,
         "members": [{"email": "member@soviectech.vn", "role": "khách"}]} )
     assert result.status_code == 200
-    assert client.get(f"/api/projects/{p['id']}").json()['config'] == {**config, 'inbox_rules': []}
+    assert client.get(f"/api/projects/{p['id']}").json()['config'] == {**config, 'inbox_rules': [], 'secret_box_model_id': None, 'secret_box_auto_scan': True}
     assert 'default_summary_style' not in result.json()['config']
     with factory() as db:
         assert db.get(ProjectRecord, p['id']).icon == 'rocket'

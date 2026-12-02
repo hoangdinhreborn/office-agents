@@ -15,11 +15,13 @@ import { Dialog } from 'radix-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as calendarApi from '../lib/calendar-api';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import type {
   CalendarDraftItem,
   ChatEmailDraft,
   ChatSession,
   Project,
+  ProjectSecret,
   ResourceItem,
   SolutionOption,
 } from '../types/workspace';
@@ -60,13 +62,14 @@ function formatDateVi(isoDate: string): string {
   return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : isoDate;
 }
 
-function summarizeMarkdownLine(markdown: string): string {
+function summarizeMarkdownLine(markdown: string, secrets: ProjectSecret[]): string {
   const firstLine = markdown
     .split('\n')
-    .map((line) => line.replace(/^[#>*\-\d.\s]+/, '').replace(/[*_`[\]()]/g, '').trim())
+    .map((line) => line.replace(/^[#>*\-\d.\s]+/, '').replace(/\[\[SEC:[A-Z][A-Z0-9_]{2,63}\]\]|[*_`[\]()]/g, (part) => part.startsWith('[[SEC:') ? part : '').trim())
     .find(Boolean);
   if (!firstLine) return '';
-  return firstLine.length > 96 ? `${firstLine.slice(0, 95)}…` : firstLine;
+  const visible = detokenizeText(firstLine, secrets);
+  return visible.length > 96 ? `${visible.slice(0, 95)}…` : visible;
 }
 
 function collectPendingEmailDrafts(
@@ -133,6 +136,7 @@ export function countPendingProjectDrafts(
 }
 
 export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDialogProps) {
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
   const openChatSession = useWorkspaceStore((s) => s.openChatSession);
   const setRightTabOpen = useWorkspaceStore((s) => s.setRightTabOpen);
@@ -449,7 +453,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                                   />
                                   <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                                     <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
-                                      {draft.subject || 'Nháp email chưa có tiêu đề'}
+                                      {detokenizeText(draft.subject, secrets) || 'Nháp email chưa có tiêu đề'}
                                     </span>
                                     <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate">
                                       Nháp email · {recipientSummary}
@@ -471,7 +475,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
 
                             const { resource, solutions } = item.entry;
                             const title = resource.type === 'mail' ? resource.subject : resource.fileName;
-                            const excerpt = summarizeMarkdownLine(solutions[0]?.titleMarkdown || '');
+                            const excerpt = summarizeMarkdownLine(solutions[0]?.titleMarkdown || '', secrets);
 
                             return (
                               <button
@@ -564,7 +568,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                               ? sourceResource.type === 'mail'
                                 ? sourceResource.subject
                                 : sourceResource.fileName
-                              : sourceSession?.title || '';
+                              : detokenizeText(sourceSession?.title || '', secrets);
                             const exceptionLabel = item.eventId
                               ? 'Chờ xác nhận'
                               : item.draft.needsConfirmation
@@ -590,7 +594,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                                 />
                                 <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                                   <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
-                                    {item.draft.title || 'Nháp lịch chưa có tiêu đề'}
+                                    {detokenizeText(item.draft.title, secrets) || 'Nháp lịch chưa có tiêu đề'}
                                   </span>
                                   <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
                                     {item.draft.date ? formatDateVi(item.draft.date) : 'Chưa có ngày'} · {timeLabel}
@@ -633,7 +637,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                   <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
                     <span className="inline-flex items-center gap-1.5 min-w-0">
                       <IconMessage size={14} className="shrink-0" />
-                      <span className="truncate">{activeEmailDetail.sessionTitle}</span>
+                      <span className="truncate">{detokenizeText(activeEmailDetail.sessionTitle, secrets)}</span>
                     </span>
                     <button
                       type="button"

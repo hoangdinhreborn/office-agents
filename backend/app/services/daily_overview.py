@@ -13,6 +13,7 @@ from app.database.models import EmailProcessedRecord
 from app.services.calendar_workflow import calendar_operation
 from app.services.projects import owned_query, require_project
 from app.services.report_citations import strip_report_citations
+from app.services.secret_box import ProjectRedactor, clip_tokenized
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 MEMORY_RESOURCE_ID = "__mail-overview-report__"
@@ -28,7 +29,7 @@ def plain(text: str | None, words: int) -> str:
     tokens = value.split()
     value = " ".join(tokens[:words])
     char_limit = words * 16 + 16
-    return value[:char_limit] + ("…" if len(tokens) > words or len(value) > char_limit else "")
+    return clip_tokenized(value, char_limit) + ("…" if len(tokens) > words or len(value) > char_limit else "")
 
 
 @calendar_operation
@@ -38,6 +39,7 @@ def daily_overview(db: Session, project_id: str) -> dict | None:
     query = owned_query(db, EmailProcessedRecord, project_id).filter_by(status="processed")
     if query.first() is None:
         return None
+    redact = ProjectRedactor(db, project_id)
     today = datetime.now(VN_TZ).date()
     start = datetime.combine(today, time.min, VN_TZ).astimezone(timezone.utc).replace(tzinfo=None)
     end = start + timedelta(days=1)
@@ -49,15 +51,15 @@ def daily_overview(db: Session, project_id: str) -> dict | None:
     issues = sum(bool(row.has_issue_to_solve) for row in rows)
     calendar = sum(bool(row.has_calendar_event) for row in rows)
     lines = [f"# Báo cáo tổng quan trong ngày — {today:%d/%m/%Y}",
-             f"Dự án: {plain(project.title, 12)}. Email được đồng bộ trong ngày, theo giờ Việt Nam.",
+             f"Dự án: {plain(redact(project.title), 12)}. Email được đồng bộ trong ngày, theo giờ Việt Nam.",
              f"Tổng {len(rows)} email; {urgent} ưu tiên cao/khẩn cấp; {issues} có vấn đề cần xử lý; {calendar} có mốc lịch được trích xuất."]
     if highlights:
         lines.append("## Trọng tâm cần xem")
         for row in highlights:
             # These are proposals/extracted dates, never evidence that something was sent/approved.
-            fact = plain(row.issue_description or row.summary or row.full_analysis, 25)
-            hint = plain(row.calendar_hint, 8)
-            lines.append(f"- **{plain(row.subject, 8)}** ({plain(row.urgency, 2)}): {fact}" + (f" Mốc trích xuất: {hint}" if hint else ""))
+            fact = plain(redact(row.issue_description or row.summary or row.full_analysis or ""), 25)
+            hint = plain(redact(row.calendar_hint or ""), 8)
+            lines.append(f"- **{plain(redact(row.subject or ""), 8)}** ({plain(row.urgency, 2)}): {fact}" + (f" Mốc trích xuất: {hint}" if hint else ""))
         if len(rows) > len(highlights):
             lines.append(f"Còn {len(rows) - len(highlights)} email ngoài phần trọng tâm; mở tài nguyên để đọc chi tiết.")
     else:

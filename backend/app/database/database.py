@@ -44,6 +44,10 @@ def init_db():
             conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN inbox_rules_json TEXT NOT NULL DEFAULT '[]'")
         if "inbox_sync_requested_at" not in project_columns:
             conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN inbox_sync_requested_at TIMESTAMP")
+        if "secret_box_model_id" not in project_columns:
+            conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN secret_box_model_id VARCHAR(128)")
+        if "secret_box_auto_scan" not in project_columns:
+            conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN secret_box_auto_scan BOOLEAN NOT NULL DEFAULT 1")
         mailbox_columns = {c["name"] for c in inspect(conn).get_columns("inbox_mailboxes")}
         if "ai_classification_enabled" not in mailbox_columns:
             conn.exec_driver_sql("ALTER TABLE inbox_mailboxes ADD COLUMN ai_classification_enabled BOOLEAN NOT NULL DEFAULT FALSE")
@@ -122,7 +126,7 @@ def init_db():
             "ON emails_processed (project_id, source, provider_message_id)"
         )
         if conn.dialect.name == "sqlite":
-            for table in (*owned_tables, "project_members", "calendar_drafts", "sent_mails"):
+            for table in (*owned_tables, "project_members", "project_secrets", "calendar_drafts", "sent_mails"):
                 # A deletion tombstone closes the gap between long-running
                 # inference and the eventual physical project deletion.
                 conn.exec_driver_sql(

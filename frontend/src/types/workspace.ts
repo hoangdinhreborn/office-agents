@@ -196,6 +196,7 @@ export interface PdfViewerState {
   highlightSectionId?: string;
   citationLabel?: string;
   citationQuote?: string;
+  citationTokenizedQuote?: string;
   focusNonce: number;
 }
 
@@ -245,6 +246,28 @@ export interface InboxRule {
   subjectContains: string | null;
 }
 
+export const SECRET_CATEGORIES = [
+  'cccd_passport', 'phone', 'email_personal', 'bank_finance', 'tax_insurance',
+  'address_location', 'health_biometric', 'contract_secret', 'custom',
+] as const;
+
+export type SecretCategory = typeof SECRET_CATEGORIES[number];
+
+export interface ProjectSecretInput {
+  key: string;
+  value: string;
+  category: SecretCategory;
+  description: string;
+}
+
+export interface ProjectSecret extends ProjectSecretInput {
+  id: string;
+  token: string;
+  source: 'manual' | 'auto_pdf' | 'auto_email';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectConfig {
   imapFolder: string;
   inboxRules?: InboxRule[];
@@ -253,6 +276,8 @@ export interface ProjectConfig {
   mailSyncIntervalMinutes: number;
   defaultReminderMinutes: number;
   collectRlFeedback: boolean;
+  secretBoxModelId?: string | null;
+  secretBoxAutoScan?: boolean;
 }
 
 export interface DailyOverview {

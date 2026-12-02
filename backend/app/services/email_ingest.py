@@ -12,6 +12,7 @@ from app.database.models import EmailProcessedRecord, ProjectMemberRecord, Proje
 from app.integrations.gmail import gmail_service
 from app.schemas.email import EmailMessage
 from app.services.email_analysis import analyze_email_context
+from app.services.secret_box import ProjectRedactor, protect_intermediate_inference, scan_text_for_secrets
 from app.services.llm_settings import LLMError
 from app.services.projects import require_project
 
@@ -60,8 +61,8 @@ def email_payload(record: EmailProcessedRecord, include_pages: bool = True) -> d
             "processed_at": record.processed_at.isoformat() if record.processed_at else None}
 
 
-def saved_email_context(record: EmailProcessedRecord) -> str:
-    context = (f"Tiêu đề: {record.subject}\nNgười gửi: {record.sender}\n"
+def saved_email_context(record: EmailProcessedRecord, *, redact: ProjectRedactor | None = None) -> str:
+    context = (f"Tiêu đề: {record.subject}\nNgười gửi: {record.sender or record.sender_email or ''}\n"
                f"Thời gian nhận: {record.received_time}\nNội dung:\n{record.body or record.body_snippet or ''}")
     pdfs = stored_email_pdfs(record)
     if not pdfs and record.pdf_summary:
@@ -72,14 +73,19 @@ def saved_email_context(record: EmailProcessedRecord) -> str:
         context += f"\nPDF đính kèm: {pdf['filename']}\n" + "\n\n".join(
             f"--- {pdf['filename']} | Trang {page['page_number']} ---\n{page['text']}" for page in pdf.get("pages", [])
         )
-    return context
+    return redact(context) if redact is not None else context
 
 
 def _analyze_saved_record(db: Session, record: EmailProcessedRecord):
     def progress(message):
         record.processing_stage = message
         db.commit()
-    analysis, _thought, map_reduce = analyze_email_context(saved_email_context(record), progress=progress)
+    context = saved_email_context(record)
+    scan_text_for_secrets(db, record.project_id, context, source="auto_email")
+    redact = ProjectRedactor(db, record.project_id)
+    with protect_intermediate_inference(redact):
+        analysis, _thought, map_reduce = analyze_email_context(redact(context), progress=progress)
+    analysis = type(analysis).model_validate(redact.data(analysis.model_dump()))
     if map_reduce:
         pdfs = stored_email_pdfs(record)
         for pdf in pdfs:

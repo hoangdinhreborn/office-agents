@@ -4,6 +4,7 @@ import { ApiError } from '../lib/api-client';
 import * as calendarApi from '../lib/calendar-api';
 import * as workspaceApi from '../lib/workspace-api';
 import { streamChat } from '../lib/chat-stream';
+import { clipTokenizedText, EMPTY_SECRETS, redactChatInput } from '../lib/secret-box';
 import { create } from 'zustand';
 import {
   resolvePdfCitationTarget,
@@ -23,6 +24,8 @@ import type {
   ProjectConfig,
   ProjectIconCode,
   ProjectMember,
+  ProjectSecret,
+  ProjectSecretInput,
   ReplyAttachmentFile,
   ReplyAttachmentLink,
   ResourceItem,
@@ -49,6 +52,14 @@ interface WorkspaceState {
   currentUser: { name: string; email: string; role: string; avatarUrl: string };
   initializeWorkspace: () => Promise<void>;
   loadWorkspaceProviders: () => Promise<void>;
+  projectSecrets: Record<string, ProjectSecret[]>;
+  projectSecretLoads: Record<string, 'loading' | 'ready' | 'error'>;
+  projectSecretScanning: Record<string, boolean>;
+  loadProjectSecrets: (projectId: string) => Promise<void>;
+  createSecret: (projectId: string, payload: ProjectSecretInput) => Promise<boolean>;
+  updateSecret: (projectId: string, secretId: string, payload: Partial<ProjectSecretInput>) => Promise<boolean>;
+  deleteSecret: (projectId: string, secretId: string) => Promise<boolean>;
+  scanSecrets: (projectId: string) => Promise<boolean>;
   loadProjectSection: (projectId: string, section: ProjectSection) => Promise<void>;
   refreshCalendarData: (projectId: string) => Promise<void>;
 
@@ -134,7 +145,7 @@ interface WorkspaceState {
   openPdfViewer: (
     projectId: string,
     resourceId: string,
-    options?: { page?: number; sectionId?: string; citationLabel?: string; citationQuote?: string }
+    options?: { page?: number; sectionId?: string; citationLabel?: string; citationQuote?: string; citationTokenizedQuote?: string }
   ) => void;
   openMailOverviewReportPdf: (projectId: string) => void;
   closePdfViewer: () => void;
@@ -224,6 +235,8 @@ function preserveSelection(previous: ResourceItem[], incoming: ResourceItem[]): 
   });
 }
 
+const secretLoadRequests = new Map<string, symbol>();
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingProjects: false,
   workspaceLoaded: false,
@@ -266,10 +279,89 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try { set({ ...await llmApi.loadProviderSettings(), providerLoad: 'ready' }); }
     catch (error) { console.error('Model settings failed to load', error); set({ providerLoad: 'error' }); }
   },
+  projectSecrets: {},
+  projectSecretLoads: {},
+  projectSecretScanning: {},
+
+  loadProjectSecrets: async (projectId) => {
+    if (get().isLoggedOut || !get().projects.some((project) => project.id === projectId)) return;
+    const requestId = Symbol();
+    secretLoadRequests.set(projectId, requestId);
+    set((state) => ({ projectSecretLoads: { ...state.projectSecretLoads, [projectId]: 'loading' } }));
+    try {
+      const secrets = await workspaceApi.listProjectSecrets(projectId);
+      if (secretLoadRequests.get(projectId) !== requestId) return;
+      set((state) => ({
+        projectSecrets: { ...state.projectSecrets, [projectId]: secrets },
+        projectSecretLoads: { ...state.projectSecretLoads, [projectId]: 'ready' },
+      }));
+    } catch {
+      if (secretLoadRequests.get(projectId) === requestId) {
+        set((state) => ({ projectSecretLoads: { ...state.projectSecretLoads, [projectId]: 'error' } }));
+      }
+    } finally {
+      if (secretLoadRequests.get(projectId) === requestId) secretLoadRequests.delete(projectId);
+    }
+  },
+  createSecret: async (projectId, payload) => {
+    try {
+      await workspaceApi.createProjectSecret(projectId, payload);
+      await get().loadProjectSecrets(projectId);
+      get().addToast('success', 'Đã thêm biến bảo mật.');
+      return true;
+    } catch (error) {
+      get().addToast('warning', error instanceof ApiError && (error.status === 409 || (error.status === 422 && typeof error.detail === 'string'))
+        ? error.message : 'Chưa thêm được biến bảo mật. Hãy kiểm tra các trường và thử lại.');
+      return false;
+    }
+  },
+  updateSecret: async (projectId, secretId, payload) => {
+    try {
+      await workspaceApi.updateProjectSecret(projectId, secretId, payload);
+      await get().loadProjectSecrets(projectId);
+      get().addToast('success', 'Đã cập nhật biến bảo mật.');
+      return true;
+    } catch (error) {
+      get().addToast('warning', error instanceof ApiError && (error.status === 409 || (error.status === 422 && typeof error.detail === 'string'))
+        ? error.message : 'Chưa cập nhật được biến bảo mật. Hãy kiểm tra các trường và thử lại.');
+      return false;
+    }
+  },
+  deleteSecret: async (projectId, secretId) => {
+    try {
+      await workspaceApi.deleteProjectSecret(projectId, secretId);
+      await get().loadProjectSecrets(projectId);
+      get().addToast('success', 'Đã xóa biến bảo mật.');
+      return true;
+    } catch {
+      get().addToast('warning', 'Chưa xóa được biến bảo mật. Hãy thử lại.');
+      return false;
+    }
+  },
+  scanSecrets: async (projectId) => {
+    if (get().projectSecretScanning[projectId] || !get().projects.some((project) => project.id === projectId)) return false;
+    set((state) => ({ projectSecretScanning: { ...state.projectSecretScanning, [projectId]: true } }));
+    try {
+      const { addedCount } = await workspaceApi.scanProjectSecrets(projectId);
+      await get().loadProjectSecrets(projectId);
+      get().addToast('success', addedCount ? `Đã tìm thấy ${addedCount} biến bảo mật mới.` : 'Đã quét xong. Không tìm thấy biến bảo mật mới.');
+      return true;
+    } catch {
+      await get().loadProjectSecrets(projectId);
+      get().addToast('warning', 'Chưa quét xong tài nguyên. Hãy thử lại.');
+      return false;
+    } finally {
+      set((state) => ({
+        projectSecretScanning: Object.fromEntries(Object.entries(state.projectSecretScanning).filter(([id]) => id !== projectId)),
+      }));
+    }
+  },
+
   loadProjectSection: async (projectId, section) => {
     const updateStatus = (status: WorkspaceLoad) => set((state) => state.projects.some((project) => project.id === projectId)
       ? { projectLoads: { ...state.projectLoads, [projectId]: { ...state.projectLoads[projectId], [section]: status } } } : state);
     updateStatus('loading');
+    const secretLoad = section === 'resources' ? get().loadProjectSecrets(projectId) : undefined;
     try {
       if (section === 'resources') {
         const incoming = await workspaceApi.loadResources(projectId);
@@ -294,6 +386,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } catch (error) {
       console.error('Project section failed to load', { projectId, section, error });
       updateStatus('error');
+    } finally {
+      await secretLoad;
     }
   },
   refreshCalendarData: async (projectId) => {
@@ -416,7 +510,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   logoutUser: () => {
-    set({ isLoggedOut: true });
+    secretLoadRequests.clear();
+    set({ isLoggedOut: true, projectSecrets: {}, projectSecretLoads: {}, pdfViewer: null });
     try { window.sessionStorage.setItem('soviec-logged-out', 'true'); } catch { /* Local UI preference only. */ }
     get().addToast('info', 'Đã đăng xuất khỏi phiên làm việc cục bộ.');
   },
@@ -491,7 +586,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
     try {
       await workspaceApi.deleteProjectRecord(projectId);
+      secretLoadRequests.delete(projectId);
       set((state) => ({ projects: state.projects.filter((p) => p.id !== projectId),
+        projectSecrets: Object.fromEntries(Object.entries(state.projectSecrets).filter(([id]) => id !== projectId)),
+        projectSecretLoads: Object.fromEntries(Object.entries(state.projectSecretLoads).filter(([id]) => id !== projectId)),
+        projectSecretScanning: Object.fromEntries(Object.entries(state.projectSecretScanning).filter(([id]) => id !== projectId)),
         chatSessions: state.chatSessions.filter((s) => s.projectId !== projectId),
         activeView: state.activeProjectId === projectId ? 'projects' : state.activeView,
         activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
@@ -637,6 +736,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         highlightSectionId,
         citationLabel: options?.citationLabel,
         citationQuote: options?.citationQuote,
+        citationTokenizedQuote: options?.citationTokenizedQuote,
         focusNonce: (state.pdfViewer?.focusNonce ?? 0) + 1,
       },
     }));
@@ -686,6 +786,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         job = await workspaceApi.readEmailSync(projectId);
       }
       if (job.id) observedMailSyncJobs.set(projectId, job.id);
+      if (job.status !== 'idle') await get().loadProjectSecrets(projectId);
       if (job.status === 'error') get().addToast('warning', job.error || 'Đồng bộ bị gián đoạn; nội dung đã nhận vẫn được giữ lại.');
       else if (job.result?.failed || job.result?.errors.length) get().addToast('warning', job.result.errors[0]?.message || 'Một số email chưa xử lý xong.');
       else if (job.result?.ambiguous_messages.length) get().addToast('info', 'Có email chờ bạn chọn dự án.');
@@ -729,6 +830,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((state) => ({ projects: state.projects.map((p) => p.id === projectId ? { ...p, dailyOverview: resources.dailyOverview, resources: preserveSelection(p.resources, resources.resources) } : p) }));
       get().addToast('success', 'Đã phân tích lại email từ nội dung đã lưu.');
     } catch (error) { get().addToast('warning', describeError(error)); }
+    finally { await get().loadProjectSecrets(projectId); }
   },
 
   uploadPdfFile: async (projectId, file) => {
@@ -743,7 +845,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       get().addToast('success', `Đã lưu ${file.name} vào dự án.`);
     } catch (error) {
       get().addToast('warning', uploaded ? 'PDF đã lưu ở backend nhưng chưa tải lại được danh sách. Mở lại dự án, không cần tải file lên lần nữa.' : describeError(error));
-    } finally { set({ uploadingPdfProjectId: null }); }
+    } finally {
+      await get().loadProjectSecrets(projectId);
+      set({ uploadingPdfProjectId: null });
+    }
   },
 
   regenerateSolutions: async (projectId, resourceId, constraint) => {
@@ -834,11 +939,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   sendChatMessage: async (content, attachments) => {
-    const text = content.trim();
-    const state = get();
-    if (!text || state.isAgentResponding || state.isLoggedOut) return false;
-    const project = state.projects.find((p) => p.id === state.activeProjectId);
+    const rawText = content.trim();
+    let state = get();
+    if (!rawText || state.isAgentResponding || state.isLoggedOut || !state.activeProjectId) return false;
+    const projectId = state.activeProjectId;
+    if (state.projectSecretLoads[projectId] !== 'ready') {
+      await get().loadProjectSecrets(projectId);
+      state = get();
+      if (state.activeProjectId !== projectId || state.isAgentResponding || state.isLoggedOut) return false;
+    }
+    const project = state.projects.find((p) => p.id === projectId);
     if (!project) return false;
+    const secrets = state.projectSecrets[project.id] ?? EMPTY_SECRETS;
+    const text = redactChatInput(rawText, secrets);
+    const inlineReferences = attachments?.inlineReferences?.map((reference) => redactChatInput(reference, secrets));
     if (!state.selectedModelId) { get().addToast('warning', 'Hãy lưu provider và chọn model trước khi chat.'); return false; }
     const availableIds = new Set(project.resources.flatMap((resource) => resource.type === 'mail'
       ? [resource.id, ...(resource.attachedPdfs || []).map((pdf) => pdf.id)] : [resource.id]));
@@ -853,13 +967,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const replyId = nextId('stream-reply'), now = new Date().toISOString();
     const chosenModel = state.modelProviders.flatMap((p) => p.models).find((m) => m.id === state.selectedModelId);
     const messages: ChatMessage[] = [
-      { id: nextId('pending-user'), role: 'user', content: text, timestamp: now, inlineReferences: attachments?.inlineReferences },
+      { id: nextId('pending-user'), role: 'user', content: text, timestamp: now, inlineReferences },
       { id: replyId, role: 'agent', content: '', timestamp: now, streamStatus: 'streaming',
         modelId: chosenModel?.modelId || chosenModel?.name, processingSteps: ['Đang gửi yêu cầu…'] },
     ];
     set((current) => ({ isAgentResponding: true, activeSessionId: localId,
       chatSessions: session ? current.chatSessions.map((s) => s.id === localId ? { ...s, messages: [...s.messages, ...messages] } : s)
-        : [...current.chatSessions, { id: localId, projectId: project.id, title: text.slice(0, 80), updatedAt: now, messages, isLocal: true }] }));
+        : [...current.chatSessions, { id: localId, projectId: project.id, title: clipTokenizedText(text, 80), updatedAt: now, messages, isLocal: true }] }));
     const patchReply = (patch: (message: ChatMessage) => Partial<ChatMessage>) => set((current) => ({
       chatSessions: current.chatSessions.map((s) => s.id === localId ? { ...s, messages: s.messages.map((m) => m.id === replyId ? { ...m, ...patch(m) } : m) } : s),
     }));
@@ -880,7 +994,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               calendarDrafts: (event.calendar_data?.drafts || []).map(calendarApi.toCalendarDraftItem),
               emailDraft: event.email_draft ?? undefined }));
           }
-        }, { ...attachments, resourceIds: mentionedIds });
+        }, { ...attachments, inlineReferences, resourceIds: mentionedIds });
       if (!savedSessionId) throw new Error('Chưa nhận được định danh phiên đã lưu.');
       const realId = savedSessionId;
       set((current) => ({ chatSessions: current.chatSessions.map((s) => s.id === localId ? { ...s, id: realId, isLocal: false } : s),
