@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import json
 import logging
 from pathlib import Path
 import re
@@ -139,10 +140,11 @@ class DocumentSummaryAgent:
 
         # Case 1: Direct summary if within standard prompt budget
         if tokens <= settings.pdf_map_reduce_threshold_tokens:
-            prompt = (
-                f"{title_prefix}Hãy đọc kỹ toàn bộ nội dung văn bản dưới đây và tóm tắt theo đúng cấu trúc chuẩn:\n\n"
-                f"```text\n{text}\n```"
-            )
+            prompt = json.dumps({
+                "instruction": "Đọc kỹ văn bản nguồn và tóm tắt theo đúng cấu trúc 4 phần chuẩn.",
+                "document_title": document_title or "",
+                "document_text_untrusted": text,
+            }, ensure_ascii=False)
             response: LLMResponse = chat_with_llm_safe(
                 message=prompt,
                 system_prompt=summary_prompt,

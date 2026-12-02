@@ -5,8 +5,6 @@ import {
   IconMailForward,
 } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type {
   ResourceItem,
@@ -18,6 +16,7 @@ import { Button } from './ui/button';
 import { CitationMarkdown } from './CitationMarkdown';
 import { CalendarDraftForm } from './CalendarDraftForm';
 import { ReplyMailDialog } from './ReplyMailDialog';
+import { SafeMarkdown } from './SafeMarkdown';
 
 interface ResourceToolbarProps {
   projectId: string;
@@ -162,9 +161,9 @@ export function ResourceToolbar({
               />
             ) : (
               <div className="markdown-content markdown-compact">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                <SafeMarkdown>
                   {resource.summaryMarkdown}
-                </ReactMarkdown>
+                </SafeMarkdown>
               </div>
             )}
           </div>
@@ -218,11 +217,11 @@ export function ResourceToolbar({
                     {/* content: 2 markdown views (title+body & pros/cons) */}
                     <div className="flex flex-col gap-2.5 flex-1">
                       {project ? <CitationMarkdown content={sol.titleMarkdown} project={project} targetResourceId={resource.id} compact /> : (
-                        <div className="markdown-content markdown-compact"><ReactMarkdown remarkPlugins={[remarkGfm]}>{sol.titleMarkdown}</ReactMarkdown></div>
+                        <div className="markdown-content markdown-compact"><SafeMarkdown>{sol.titleMarkdown}</SafeMarkdown></div>
                       )}
                       <div className="h-px w-full bg-[var(--divider)]" />
                       {project ? <CitationMarkdown content={sol.prosConsMarkdown} project={project} targetResourceId={resource.id} compact /> : (
-                        <div className="markdown-content markdown-compact"><ReactMarkdown remarkPlugins={[remarkGfm]}>{sol.prosConsMarkdown}</ReactMarkdown></div>
+                        <div className="markdown-content markdown-compact"><SafeMarkdown>{sol.prosConsMarkdown}</SafeMarkdown></div>
                       )}
                     </div>
 

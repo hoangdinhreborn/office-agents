@@ -20,8 +20,6 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { resolvePdfCitationTarget } from '../data/mockPdfDocuments';
 import { buildMailOverviewReport, MAIL_OVERVIEW_REPORT_ID } from '../lib/mailOverviewReport';
 import { getWeekGroupKey } from '../utils/format';
@@ -35,6 +33,7 @@ import {
   type ExtractedCitation,
 } from './CitationMarkdown';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
+import { SafeMarkdown } from './SafeMarkdown';
 
 type ComposerChoice =
   | { kind: 'recipient'; id: string; label: string; detail: string }
@@ -419,9 +418,9 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
             <div className="mt-5 w-full rounded-[12px] bg-[var(--surface-card)] border border-[var(--border)]/60 text-left overflow-hidden flex flex-col">
               <div className="px-4 py-3.5 max-h-[248px] scroll-area">
                 <div className="markdown-content markdown-compact max-w-none">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  <SafeMarkdown>
                     {mailOverviewReport.miniMarkdown}
-                  </ReactMarkdown>
+                  </SafeMarkdown>
                 </div>
               </div>
 

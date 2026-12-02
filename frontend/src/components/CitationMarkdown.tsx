@@ -1,9 +1,8 @@
 import { IconBookmarkFilled } from '@tabler/icons-react';
 import { useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { PdfResource, Project } from '../types/workspace';
+import { isSafeMarkdownHref, SafeMarkdown } from './SafeMarkdown';
 
 interface CitationMarkdownProps {
   content: string;
@@ -134,8 +133,7 @@ export function CitationMarkdown({
 
   return (
     <div className={`markdown-content ${compact ? 'markdown-compact' : ''}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+      <SafeMarkdown
         components={{
           a: ({ href, children, ...rest }) => {
             if (href && href.startsWith('#cite:')) {
@@ -198,11 +196,15 @@ export function CitationMarkdown({
               );
             }
 
+            if (!isSafeMarkdownHref(href)) {
+              return <span className="text-[var(--text-muted)]">{children}</span>;
+            }
+
             return (
               <a
                 href={href}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-[var(--accent-ink)] hover:underline"
                 {...rest}
               >
@@ -213,7 +215,7 @@ export function CitationMarkdown({
         }}
       >
         {processedContent}
-      </ReactMarkdown>
+      </SafeMarkdown>
     </div>
   );
 }

@@ -35,6 +35,9 @@ MAX_CORRECTIONS = 3
 MAX_EVIDENCE_CHARS = 20000
 MAX_TRANSCRIPT_CHARS = 34000
 RAW_CITATION = re.compile(r"\[(?:[^\]\n]*\|\s*)?tr\.\s*\d|#cite:", re.I)
+_EMAIL_INTENT_PATTERN = re.compile(r"\b(?:soạn|gửi|viết|email|mail|thư|phản\s*hồi|reply|draft|compose|send|báo\s+cho|nhắn)\b", re.IGNORECASE)
+_MEMBER_SCOPE_PATTERN = re.compile(r"(?:thành\s*viên|cả\s*nhóm|mọi\s*người|nhóm\s*dự\s*án|đội\s*ngũ|toàn\s*bộ|project\s*members?|@all\b)", re.IGNORECASE)
+_CALENDAR_INTENT_PATTERN = re.compile(r"\b(?:lịch|hẹn|họp|nhắc|deadline|hạn\s*chót|đặt\s*lịch|tạo\s*lịch|lên\s*lịch|calendar|schedule|meeting|remind)\b", re.IGNORECASE)
 
 
 class StrictModel(BaseModel):
@@ -481,13 +484,18 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
                                "next_offset": call.offset + 1600 if call.offset + 1800 < len(body) else None,
                                "note": "Chỉ một cửa sổ; dùng page/next_offset để đọc tiếp."}
         elif isinstance(call, ComposeEmail):
-            if _normalized(call.request_quote) not in _normalized(message):
-                raise ToolProblem("missing_user_instruction", "Quote the email instruction from the current request.")
+            quote_norm = _normalized(call.request_quote)
+            if (quote_norm not in _normalized(message)
+                    or ("compose_email_draft" not in (requested_tools or ())
+                        and (len(quote_norm.split()) < 2 or not _EMAIL_INTENT_PATTERN.search(quote_norm)))):
+                raise ToolProblem("missing_user_instruction", "Quote the explicit email instruction from the current request.")
             subject, body = call.subject.strip(), call.body.strip()
             if not subject or not body or "\n" in subject or "\r" in subject:
                 raise ToolProblem("invalid_email_draft", "Supply a one-line subject and a nonempty plaintext body.")
             if any(address.casefold() not in explicit_addresses for address in call.to):
                 raise ToolProblem("unquoted_recipient", "Use only email addresses explicitly supplied in the current request, or leave recipients empty.")
+            if call.recipient_scope == "project_members" and not all_project_members and not _MEMBER_SCOPE_PATTERN.search(quote_norm):
+                raise ToolProblem("unquoted_recipient_scope", "Only set recipient_scope=project_members when the current user request explicitly asks to email project members.")
             recipients = [*selected_recipients, *call.to]
             if all_project_members or call.recipient_scope == "project_members":
                 recipients.extend(member.email for member in db.query(ProjectMemberRecord).filter_by(project_id=project_id).order_by(ProjectMemberRecord.email))
@@ -527,7 +535,10 @@ def run_project_chat(db: Session, project_id: str, resource_ids: list[str], mess
             result_data = {"status": "draft_update_proposed", "draft_previews": [draft_preview(updated.model_dump(mode="json", by_alias=True))],
                            "saved": False, "google_events_created": False}
         else:
-            if len(_normalized(call.request_quote)) < 3 or _normalized(call.request_quote) not in _normalized(message):
+            quote_norm = _normalized(call.request_quote)
+            if (len(quote_norm) < 3 or quote_norm not in _normalized(message)
+                    or ("propose_calendar_drafts" not in (requested_tools or ())
+                        and len(quote_norm.split()) < 2 and not _CALENDAR_INTENT_PATTERN.search(quote_norm))):
                 raise ToolProblem("missing_user_instruction", "Quote an explicit calendar instruction from the current request; otherwise answer without calendar tools.")
             if calendar_called or model_calls >= MAX_MODEL_CALLS - 1:
                 raise ToolProblem("calendar_unavailable", "Drafts already proposed or insufficient remaining calls; return final using existing receipts.")
