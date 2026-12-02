@@ -11,6 +11,7 @@ import {
   IconLoader2,
   IconPaperclip,
   IconRefresh,
+  IconTrash,
 } from '@tabler/icons-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
@@ -22,6 +23,7 @@ import type {
   SortMode,
 } from '../types/workspace';
 import { getWeekGroupKey, truncate10, truncate18 } from '../utils/format';
+import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
 import { ResourceToolbar } from './ResourceToolbar';
 
 interface ResourcePanelProps {
@@ -75,6 +77,39 @@ function GmailLogoIcon({ size = 20 }: { size?: number }) {
   );
 }
 
+function ResourceSkeletonCard({ variant }: { variant: 'pdf' | 'mail' }) {
+  return (
+    <div
+      aria-hidden="true"
+      className="rounded-[12px] bg-[var(--surface)] p-2.5 flex items-center gap-2.5"
+    >
+      <span className="skeleton-block size-4 rounded-[6px] shrink-0" />
+      <span className="skeleton-block size-8 rounded-[8px] shrink-0" />
+      {variant === 'pdf' ? (
+        <div className="min-w-0 flex-1 flex flex-col">
+          <div className="h-5 flex items-center">
+            <span className="skeleton-block h-3.5 w-3/5 rounded-[6px]" />
+          </div>
+          <div className="h-4 flex items-center">
+            <span className="skeleton-block h-3 w-2/5 rounded-[6px]" />
+          </div>
+        </div>
+      ) : (
+        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+          <div className="h-[18px] flex items-center gap-1.5">
+            <span className="skeleton-block h-[13px] w-2/5 rounded-[6px]" />
+            <span className="skeleton-block h-4 w-12 rounded-[6px]" />
+            <span className="skeleton-block h-3 w-12 rounded-[6px]" />
+          </div>
+          <div className="h-[18px] flex items-center">
+            <span className="skeleton-block h-[13px] w-3/5 rounded-[6px]" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loadFailed = false }: ResourcePanelProps & {
   loading?: boolean; loadFailed?: boolean;
 }) {
@@ -100,6 +135,7 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
   const openPdfViewer = useWorkspaceStore((s) => s.openPdfViewer);
   const syncProjectEmails = useWorkspaceStore((s) => s.syncProjectEmails);
   const uploadPdfFile = useWorkspaceStore((s) => s.uploadPdfFile);
+  const deleteResource = useWorkspaceStore((s) => s.deleteResource);
   useEffect(() => {
     void syncProjectEmails(project.id, true);
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void syncProjectEmails(project.id, true); }, 5000);
@@ -112,6 +148,7 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
   const urgencyRank: Record<NonNullable<MailResource['urgency']>, number> = { 'Khẩn cấp': 0, 'Cao': 1, 'Trung bình': 2, 'Thấp': 3 };
   const [sortOpen, setSortOpen] = useState(false);
   const [collapsedWeeks, setCollapsedWeeks] = useState<Record<string, boolean>>({});
+  const [deleteTarget, setDeleteTarget] = useState<ResourceItem | null>(null);
   const sortRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolLeftRef = useRef<HTMLDivElement>(null);
@@ -292,6 +329,16 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
                     <IconLayoutBottombar size={18} stroke={1.75} />
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  aria-label={`Xóa tài liệu ${item.fileName}`}
+                  title="Xóa tài liệu"
+                  onClick={() => setDeleteTarget(item)}
+                  className="w-8 h-8 rounded-[8px] flex items-center justify-center shrink-0 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)]"
+                >
+                  <IconTrash size={17} stroke={1.75} />
+                </button>
               </div>
             </div>
           ) : (
@@ -324,8 +371,8 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
                   </span>
                   {pending && <div role="status" aria-live="polite" className="flex flex-col gap-1.5 py-1">
                     <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]"><IconLoader2 size={12} className="animate-spin" />{item.processingStage || 'Đang chờ phân tích'}</span>
-                    <div aria-hidden="true" className="h-2.5 w-40 max-w-full rounded bg-[var(--surface-control)] animate-pulse motion-reduce:animate-none" />
-                    <div aria-hidden="true" className="h-2.5 w-28 max-w-full rounded bg-[var(--surface-control)] animate-pulse motion-reduce:animate-none" />
+                    <div aria-hidden="true" className="skeleton-block h-2.5 w-40 max-w-full rounded-[6px]" />
+                    <div aria-hidden="true" className="skeleton-block h-2.5 w-28 max-w-full rounded-[6px]" />
                   </div>}
                   {item.processingStatus === 'error' && <span className="text-[11px] text-[var(--destroy-fg)]">Phân tích lỗi · mở Tóm tắt để thử lại</span>}
                   <div className="flex flex-wrap gap-2 text-[11px]">
@@ -335,28 +382,41 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
                 </div>
               </div>
 
-              {/* Hover-revealed layout-bottombar icon to expand wrapper toolbar */}
-              <button
-                type="button"
-                aria-label={`Mở thanh công cụ cho email ${item.subject}`}
-                title={
-                  isExpanded
-                    ? 'Đóng thanh công cụ'
-                    : 'Mở thanh công cụ (Tóm tắt / Giải pháp / Đặt lịch)'
-                }
-                onClick={() => toggleResourceToolbar(item.id)}
-                className={`w-8 h-8 rounded-[8px] flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                  isExpanded
-                    ? 'opacity-100 bg-[var(--surface-control-hover)] text-[var(--text)] hover:bg-[var(--surface-control)]'
-                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-panel)] hover:text-[var(--text)]'
-                }`}
-              >
-                {isExpanded ? (
-                  <IconLayoutBottombarFilled size={18} />
-                ) : (
-                  <IconLayoutBottombar size={18} stroke={1.75} />
-                )}
-              </button>
+              {/* Hover-revealed layout-bottombar + delete controls */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label={`Mở thanh công cụ cho email ${item.subject}`}
+                  title={
+                    isExpanded
+                      ? 'Đóng thanh công cụ'
+                      : 'Mở thanh công cụ (Tóm tắt / Giải pháp / Đặt lịch)'
+                  }
+                  onClick={() => toggleResourceToolbar(item.id)}
+                  className={`w-8 h-8 rounded-[8px] flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                    isExpanded
+                      ? 'opacity-100 bg-[var(--surface-control-hover)] text-[var(--text)] hover:bg-[var(--surface-control)]'
+                      : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-panel)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {isExpanded ? (
+                    <IconLayoutBottombarFilled size={18} />
+                  ) : (
+                    <IconLayoutBottombar size={18} stroke={1.75} />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={pending}
+                  aria-label={`Xóa email ${item.subject}`}
+                  title={pending ? 'Chờ phân tích xong trước khi xóa' : 'Xóa email'}
+                  onClick={() => setDeleteTarget(item)}
+                  className="w-8 h-8 rounded-[8px] flex items-center justify-center shrink-0 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)] disabled:opacity-30"
+                >
+                  <IconTrash size={17} stroke={1.75} />
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -416,10 +476,15 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
           <button
             type="button"
             disabled={isUploadingPdf}
+            aria-disabled={isUploadingPdf}
             onClick={() => fileInputRef.current?.click()}
-            className="h-10 px-3 rounded-[8px] bg-[var(--surface)] text-[var(--text)] text-[14px] leading-[20px] font-semibold hover:bg-[var(--surface-card-hover)] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            className="h-10 px-3 rounded-[8px] bg-[var(--surface)] text-[var(--text)] text-[14px] leading-[20px] font-semibold hover:bg-[var(--surface-card-hover)] disabled:opacity-65 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
           >
-            <IconPaperclip size={17} stroke={1.75} />
+            {isUploadingPdf ? (
+              <IconLoader2 size={17} stroke={1.75} className="animate-spin text-[var(--accent-ink)]" />
+            ) : (
+              <IconPaperclip size={17} stroke={1.75} />
+            )}
             <span>{isUploadingPdf ? 'Đang xử lý PDF...' : 'Tải lên'}</span>
           </button>
         </div>
@@ -465,12 +530,12 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
               <button
                 type="button"
                 aria-label="Sắp xếp tài nguyên"
-                title="Sắp xếp tài nguyên"
+                title={sortUrgency ? 'Sắp xếp tài nguyên (Ưu tiên khẩn trước)' : 'Sắp xếp tài nguyên'}
                 aria-expanded={sortOpen}
                 onClick={() => setSortOpen((v) => !v)}
                 className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-                  sortOpen
-                    ? 'bg-[var(--surface-control)] text-[var(--text)]'
+                  sortOpen || sortUrgency
+                    ? 'bg-[var(--surface-control)] text-[var(--accent-ink)]'
                     : 'bg-transparent text-[var(--text-muted)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
                 }`}
               >
@@ -507,6 +572,23 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
                       </button>
                     );
                   })}
+                  <div className="my-1 h-px w-full bg-[var(--divider)]" />
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={sortUrgency}
+                    onClick={() => setSortUrgency((v) => !v)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-[8px] text-[13px] leading-[18px] transition-colors cursor-pointer ${
+                      sortUrgency
+                        ? 'bg-[var(--surface-control)] text-[var(--text)] font-semibold'
+                        : 'bg-transparent text-[var(--text-body)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <span className="whitespace-nowrap">Ưu tiên khẩn trước</span>
+                    {sortUrgency && (
+                      <IconCheck size={15} stroke={2} className="text-[var(--accent-ink)]" />
+                    )}
+                  </button>
                 </div>
               )}
             </div>
@@ -565,7 +647,6 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
         <select aria-label="Lọc mức ưu tiên" value={urgencyFilter} onChange={(e) => setUrgencyFilter(e.target.value)} className="bg-[var(--surface)] rounded p-1">
           <option value="all">Mọi mức ưu tiên</option>{['Khẩn cấp', 'Cao', 'Trung bình', 'Thấp'].map((value) => <option key={value}>{value}</option>)}
         </select>
-        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={sortUrgency} onChange={(e) => setSortUrgency(e.target.checked)} />Ưu tiên khẩn trước</label>
       </div>
       {(pendingMailRoutes[project.id] ?? []).length > 0 && (
         <div className="px-4 py-2 space-y-2 text-[12px] bg-[var(--surface-control)]">
@@ -577,22 +658,28 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
         </div>
       )}
       {/* content-right-tab.content (scroll enable) */}
-      <div aria-busy={loading || isSyncingMail} className="flex-1 min-h-0 scroll-area p-4">
-        {isSyncingMail && <div role="status" className="flex flex-col gap-2 mb-3">
-          <p className="text-[12px] text-[var(--text-muted)]">Đang đồng bộ · thư đang chờ hiện xám, thư xử lý xong cập nhật ngay.</p>
-          {!project.resources.some((r) => r.type === 'mail' && (r.processingStatus === 'queued' || r.processingStatus === 'processing')) &&
-            [0, 1].map((index) => <div key={index} aria-hidden="true" className="rounded-[12px] bg-[var(--surface)] p-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none">
-              <div className="size-8 rounded bg-[var(--surface-control)]" /><div className="flex-1 flex flex-col gap-2"><div className="h-3 w-2/3 rounded bg-[var(--surface-control)]" /><div className="h-2.5 w-1/2 rounded bg-[var(--surface-control)]" /></div>
-            </div>)}
-        </div>}
-        {project.resources.length === 0 ? (loading ? (
-          <div role="status" aria-label="Đang tải tài nguyên" className="flex flex-col gap-2">
-            {[0, 1].map((index) => <div key={index} aria-hidden="true" className="flex min-h-[72px] items-center gap-3 p-3">
-              <span className="skeleton-block size-8" />
-              <div className="flex flex-1 flex-col gap-2"><span className="skeleton-block h-4 w-2/3" /><span className="skeleton-block h-3 w-1/2" /></div>
-            </div>)}
+      <div aria-busy={loading || isSyncingMail || isUploadingPdf} className="flex-1 min-h-0 scroll-area p-4">
+        {isUploadingPdf && (
+          <div role="status" aria-live="polite" className="flex flex-col gap-2 mb-2">
+            <span className="sr-only">Đang tải lên và phân tích tệp PDF…</span>
+            <ResourceSkeletonCard variant="pdf" />
           </div>
-        ) : isSyncingMail || loadFailed ? null : (
+        )}
+        {isSyncingMail && (
+          <div role="status" aria-live="polite" className="flex flex-col gap-2 mb-3">
+            <p className="text-[12px] text-[var(--text-muted)]">Đang đồng bộ · thư đang chờ hiện xám, thư xử lý xong cập nhật ngay.</p>
+            {!project.resources.some((r) => r.type === 'mail' && (r.processingStatus === 'queued' || r.processingStatus === 'processing')) &&
+              [0, 1].map((index) => <ResourceSkeletonCard key={index} variant="mail" />)}
+          </div>
+        )}
+        {project.resources.length === 0 ? (loading ? (
+          <div role="status" aria-live="polite" aria-label="Đang tải tài nguyên" className="flex flex-col gap-2">
+            <span className="sr-only">Đang tải tài nguyên dự án…</span>
+            <ResourceSkeletonCard variant="mail" />
+            <ResourceSkeletonCard variant="pdf" />
+            <ResourceSkeletonCard variant="mail" />
+          </div>
+        ) : isSyncingMail || isUploadingPdf || loadFailed ? null : (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center gap-3 px-4">
             <p className="text-[16px] leading-[24px] font-semibold text-[var(--text)]">
               Chưa có tài nguyên nào
@@ -672,18 +759,22 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
 
             {resourceInputSubTab === 'mail' ? (
               mailResources.length === 0 ? (
-                <p className="py-8 text-center text-[13px] leading-[20px] text-[var(--text-muted)]">
-                  Chưa có email nào trong dự án. Nhấn Đồng bộ để kiểm tra hộp thư.
-                </p>
+                isSyncingMail ? null : (
+                  <p className="py-8 text-center text-[13px] leading-[20px] text-[var(--text-muted)]">
+                    Chưa có email nào trong dự án. Nhấn Đồng bộ để kiểm tra hộp thư.
+                  </p>
+                )
               ) : (
                 <div className="flex flex-col gap-2">
                   {mailResources.map(renderResourceWrapper)}
                 </div>
               )
             ) : pdfResources.length === 0 ? (
-              <p className="py-8 text-center text-[13px] leading-[20px] text-[var(--text-muted)]">
-                Chưa có tệp PDF nào. Nhấn Tải lên để thêm tài liệu.
-              </p>
+              isUploadingPdf ? null : (
+                <p className="py-8 text-center text-[13px] leading-[20px] text-[var(--text-muted)]">
+                  Chưa có tệp PDF nào. Nhấn Tải lên để thêm tài liệu.
+                </p>
+              )
             ) : (
               <div className="flex flex-col gap-2">
                 {pdfResources.map(renderResourceWrapper)}
@@ -692,6 +783,24 @@ export function ResourcePanel({ project, onMeasureMinWidth, loading = false, loa
           </div>
         )}
       </div>
+
+      <ConfirmDeleteDialog
+        open={Boolean(deleteTarget)}
+        title={deleteTarget?.type === 'pdf' ? 'Xóa tài liệu PDF?' : 'Xóa email khỏi dự án?'}
+        description={
+          deleteTarget
+            ? deleteTarget.type === 'pdf'
+              ? `Xóa vĩnh viễn tài liệu “${deleteTarget.fileName}” cùng bản tóm tắt và các nháp lịch liên quan khỏi dự án.`
+              : `Xóa vĩnh viễn email “${deleteTarget.subject}” cùng bản phân tích và các nháp lịch liên quan khỏi dự án.`
+            : ''
+        }
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        onConfirm={() =>
+          deleteTarget ? deleteResource(project.id, deleteTarget) : Promise.resolve(false)
+        }
+      />
     </aside>
   );
 }

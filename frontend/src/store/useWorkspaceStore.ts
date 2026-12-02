@@ -154,6 +154,7 @@ interface WorkspaceState {
   updateMailUrgency: (projectId: string, resourceId: string, urgency: MailUrgency) => Promise<void>;
   retryEmailAnalysis: (projectId: string, resourceId: string) => Promise<void>;
   uploadPdfFile: (projectId: string, file: File) => Promise<void>;
+  deleteResource: (projectId: string, resource: ResourceItem) => Promise<boolean>;
 
   // Actions — Solutions & Schedule
   regenerateSolutions: (
@@ -848,6 +849,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } finally {
       await get().loadProjectSecrets(projectId);
       set({ uploadingPdfProjectId: null });
+    }
+  },
+
+  deleteResource: async (projectId, resource) => {
+    try {
+      if (resource.type === 'pdf') {
+        await workspaceApi.deleteDocument(projectId, resource.id);
+      } else {
+        await workspaceApi.deleteProcessedEmail(projectId, resource.id);
+      }
+      set((state) => {
+        const nextToolbars = { ...state.expandedToolbarByResourceId };
+        delete nextToolbars[resource.id];
+        const viewingDeleted =
+          state.pdfViewer?.projectId === projectId &&
+          (state.pdfViewer.resourceId === resource.id ||
+            state.pdfViewer.resourceId.startsWith(`${resource.id}:pdf:`));
+        return {
+          projects: state.projects.map((p) =>
+            p.id === projectId
+              ? { ...p, resources: p.resources.filter((r) => r.id !== resource.id) }
+              : p
+          ),
+          expandedToolbarByResourceId: nextToolbars,
+          pdfViewer: viewingDeleted ? null : state.pdfViewer,
+        };
+      });
+      const label = resource.type === 'pdf' ? resource.fileName : resource.subject;
+      get().addToast('success', `Đã xóa tài nguyên “${label}”.`);
+      return true;
+    } catch (error) {
+      get().addToast('warning', describeError(error));
+      return false;
     }
   },
 
