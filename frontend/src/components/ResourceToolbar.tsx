@@ -1,22 +1,38 @@
 import {
   IconCheck,
+  IconChevronRight,
   IconFileTypePdf,
   IconLoader2,
-  IconMailForward,
 } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { detokenizeText, EMPTY_SECRETS } from '../lib/secret-box';
 import type {
+  ProjectSecret,
   ResourceItem,
-  SolutionOption,
   ToolbarTab,
 } from '../types/workspace';
 import { truncate10 } from '../utils/format';
 import { Button } from './ui/button';
 import { CitationMarkdown } from './CitationMarkdown';
 import { CalendarDraftForm } from './CalendarDraftForm';
-import { ReplyMailDialog } from './ReplyMailDialog';
 import { SafeMarkdown } from './SafeMarkdown';
+
+function extractSolutionTitle(markdown: string, secrets: ProjectSecret[]): string {
+  const firstLine = markdown
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^[#>*\-\d.\s]+/, '')
+        .replace(/\[\[SEC:[A-Z][A-Z0-9_]{2,63}\]\]|[*_`[\]()]/g, (part) =>
+          part.startsWith('[[SEC:') ? part : ''
+        )
+        .trim()
+    )
+    .find(Boolean);
+  if (!firstLine) return 'Xem chi tiết phương án';
+  return detokenizeText(firstLine, secrets);
+}
 
 interface ResourceToolbarProps {
   projectId: string;
@@ -32,6 +48,7 @@ export function ResourceToolbar({
   onSelectTab,
 }: ResourceToolbarProps) {
   const projects = useWorkspaceStore((s) => s.projects);
+  const secrets = useWorkspaceStore((s) => s.projectSecrets[projectId] ?? EMPTY_SECRETS);
   const regeneratingSolutionsResourceId = useWorkspaceStore(
     (s) => s.regeneratingSolutionsResourceId
   );
@@ -39,6 +56,7 @@ export function ResourceToolbar({
   const openPdfViewer = useWorkspaceStore((s) => s.openPdfViewer);
   const retryEmailAnalysis = useWorkspaceStore((s) => s.retryEmailAnalysis);
   const regenerateSolutions = useWorkspaceStore((s) => s.regenerateSolutions);
+  const openDraftsDialog = useWorkspaceStore((s) => s.openDraftsDialog);
 
   const project = useMemo(
     () => projects.find((p) => p.id === projectId) ?? null,
@@ -48,10 +66,6 @@ export function ResourceToolbar({
   const [updatingUrgency, setUpdatingUrgency] = useState(false);
   const [retryingAnalysis, setRetryingAnalysis] = useState(false);
   const [constraintInput, setConstraintInput] = useState('');
-  const [replySolutionTarget, setReplySolutionTarget] = useState<{
-    solution: SolutionOption;
-    index: number;
-  } | null>(null);
   const isRegeneratingSolutions = regeneratingSolutionsResourceId === resource.id;
   const unavailable = resource.type === 'mail' && resource.processingStatus !== 'processed';
   const processing = resource.type === 'mail' && (resource.processingStatus === 'queued' || resource.processingStatus === 'processing');
@@ -183,66 +197,53 @@ export function ResourceToolbar({
               <span className="text-[12px] text-[var(--text-muted)]">Đang đọc nguồn và tinh chỉnh phương án…</span>
               {[100, 85, 65].map((width) => <div key={width} className="h-3 rounded bg-[var(--surface-control)] animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />)}
             </div>}
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-2">
               {resource.solutions.map((sol, idx) => {
                 const isOptimal = idx === 0;
                 const isChosen = resource.selectedSolutionId === sol.id;
+                const conciseTitle = extractSolutionTitle(sol.titleMarkdown, secrets);
                 return (
-                  <div
+                  <button
                     key={sol.id}
-                    className={`rounded-[10px] bg-[var(--surface)] p-3 flex flex-col gap-2.5 ${
+                    type="button"
+                    onClick={() =>
+                      openDraftsDialog(projectId, {
+                        resourceId: resource.id,
+                        solutionId: sol.id,
+                        tab: 'proposals',
+                      })
+                    }
+                    className={`w-full text-left rounded-[10px] bg-[var(--surface)] hover:bg-[var(--surface-card-hover)] px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
                       isChosen ? 'ring-1 ring-[var(--success-fg)]/45' : ''
                     }`}
                   >
-                    {/* header: left "Giải pháp i", right "Đề xuất" ONLY on first card */}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[14px] leading-[20px] font-bold text-[var(--text)]">
-                        Giải pháp {idx + 1}
-                      </span>
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1 flex flex-col gap-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[12px] leading-[16px] font-bold text-[var(--text-muted)]">
+                          Giải pháp {idx + 1}
+                        </span>
+                        {isOptimal && (
+                          <span className="px-2 py-0.5 rounded-[6px] bg-[var(--surface-control)] text-[var(--accent-ink)] text-[11px] leading-[16px] font-semibold whitespace-nowrap">
+                            Đề xuất
+                          </span>
+                        )}
                         {isChosen && (
                           <span className="px-2 py-0.5 rounded-[6px] bg-[var(--success-bg)] text-[var(--success-fg)] text-[11px] leading-[16px] font-semibold inline-flex items-center gap-1 whitespace-nowrap">
                             <IconCheck size={12} stroke={2.25} />
                             <span>Đã gửi</span>
                           </span>
                         )}
-                        {isOptimal && (
-                          <span className="px-2 py-0.5 rounded-[6px] bg-[var(--surface-control)] text-[var(--accent-ink)] text-[12px] leading-[16px] font-semibold whitespace-nowrap">
-                            Đề xuất
-                          </span>
-                        )}
                       </div>
+                      <span className="text-[13px] leading-[19px] font-semibold text-[var(--text)] line-clamp-2">
+                        {conciseTitle}
+                      </span>
                     </div>
-
-                    {/* content: 2 markdown views (title+body & pros/cons) */}
-                    <div className="flex flex-col gap-2.5 flex-1">
-                      {project ? <CitationMarkdown content={sol.titleMarkdown} project={project} targetResourceId={resource.id} compact /> : (
-                        <div className="markdown-content markdown-compact"><SafeMarkdown>{sol.titleMarkdown}</SafeMarkdown></div>
-                      )}
-                      <div className="h-px w-full bg-[var(--divider)]" />
-                      {project ? <CitationMarkdown content={sol.prosConsMarkdown} project={project} targetResourceId={resource.id} compact /> : (
-                        <div className="markdown-content markdown-compact"><SafeMarkdown>{sol.prosConsMarkdown}</SafeMarkdown></div>
-                      )}
-                    </div>
-
-                    {/* Per-solution select action -> opens ReplyMailDialog */}
-                    <div className="pt-1 border-t border-[var(--divider)] flex items-center justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setReplySolutionTarget({ solution: sol, index: idx })}
-                        className={`h-8 px-3 rounded-[8px] text-[12px] leading-[16px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                          isChosen
-                            ? 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[var(--surface-card-hover)]'
-                            : isOptimal
-                              ? 'bg-[#FCA311] text-[#14213D] hover:bg-[var(--accent-hover)]'
-                              : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[#FCA311] hover:text-[#14213D]'
-                        }`}
-                      >
-                        <IconMailForward size={14} stroke={1.9} />
-                        <span>{isChosen ? 'Soạn lại' : 'Chọn'}</span>
-                      </button>
-                    </div>
-                  </div>
+                    <IconChevronRight
+                      size={16}
+                      stroke={1.8}
+                      className="text-[var(--text-muted)] shrink-0"
+                    />
+                  </button>
                 );
               })}
             </div>
@@ -280,17 +281,6 @@ export function ResourceToolbar({
         {!processing && activeTab === 'schedule' && <CalendarDraftForm key={`${projectId}:${resource.id}`} projectId={projectId} resourceId={resource.id} initialDrafts={resource.scheduleDrafts} />}
 
       </div>
-
-      {replySolutionTarget && project && (
-        <ReplyMailDialog
-          open={Boolean(replySolutionTarget)}
-          onClose={() => setReplySolutionTarget(null)}
-          project={project}
-          resource={resource}
-          solution={replySolutionTarget.solution}
-          solutionIndex={replySolutionTarget.index}
-        />
-      )}
     </div>
   );
 }

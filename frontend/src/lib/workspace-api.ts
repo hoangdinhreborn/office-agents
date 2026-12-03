@@ -68,7 +68,8 @@ const solutionSchema = z.object({ id: z.string(), title_markdown: z.string(), pr
 const urgencySchema = z.enum(['Thấp', 'Trung bình', 'Cao', 'Khẩn cấp']);
 const resourcesSchema = z.object({
   daily_overview: z.object({ date: z.string(), markdown: z.string(), email_count: z.number().int().nonnegative(),
-    highlight_ids: z.array(z.string()), max_words: z.number().int().positive() }).nullable(),
+    highlight_ids: z.array(z.string()), max_words: z.number().int().positive(),
+    is_updating: z.boolean().optional().default(false) }).nullable(),
   documents: z.array(z.object({ id: z.string(), filename: z.string(), total_pages: z.number(), summary: z.string(),
     file_size: z.number().nullable(), has_file: z.boolean(), created_at: z.string(), pages: z.array(pageSchema),
     is_ocr: z.boolean(), is_map_reduce: z.boolean(), processing_warning: z.string().nullable(), schedule_drafts: z.array(calendarDraftItemSchema),
@@ -135,6 +136,10 @@ export const deleteDocument = (projectId: string, documentId: string) =>
   request(scoped(`/api/documents/${encodeURIComponent(documentId)}`, projectId), { method: 'DELETE' });
 export const deleteProcessedEmail = (projectId: string, emailId: string) =>
   request(scoped(`/api/emails/processed/${encodeURIComponent(emailId)}`, projectId), { method: 'DELETE' });
+export const deleteChatEmailDraft = (projectId: string, messageId: string) =>
+  request(scoped(`/api/chat/email-drafts/${encodeURIComponent(messageId)}`, projectId), { method: 'DELETE' });
+export const deleteResourceSolutions = (projectId: string, resourceId: string) =>
+  request(scoped(`/api/solutions/resources/${encodeURIComponent(resourceId)}`, projectId), { method: 'DELETE' });
 const sessionSchema = z.object({ id: z.string(), project_id: z.string().nullable(), title: z.string(), updated_at: z.string() });
 const detailSchema = z.object({ session: sessionSchema, messages: z.array(z.object({ id: z.string(), role: z.enum(['user', 'ai']), content: z.string(), thinking_process: z.string(), created_at: z.string(), model_id: z.string().nullable().optional(), provider_id: z.string().nullable().optional(), fallback_used: z.boolean().optional(), calendar_drafts: z.array(calendarDraftItemSchema).default([]), email_draft: chatEmailDraftSchema.nullish(), inline_references: z.array(z.string()).default([]), referenced_source_names: z.array(z.string()).default([]), processing_steps: z.array(z.string()).default([]), duration_seconds: z.number().nullable().optional() })) });
 export async function loadSession(projectId: string, sessionId: string): Promise<ChatSession> {

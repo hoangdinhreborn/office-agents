@@ -46,6 +46,8 @@ export const listDrafts = async (projectId: string, resourceId: string) => z.arr
   await apiRequest(`${projectPath('/api/calendar/drafts', projectId)}&resource_id=${encodeURIComponent(resourceId)}`)).map(toCalendarDraftItem);
 export const listProjectDrafts = async (projectId: string) => z.array(calendarDraftItemSchema).parse(
   await apiRequest(projectPath('/api/calendar/drafts', projectId))).map(toCalendarDraftItem);
+export const deleteDraft = (projectId: string, draftId: string) =>
+  apiRequest(projectPath(`/api/calendar/drafts/${encodeURIComponent(draftId)}`, projectId), { method: 'DELETE' });
 export async function extractDrafts(projectId: string, resourceId: string) {
   const result = z.object({ drafts: z.array(calendarDraftItemSchema) }).parse(await apiRequest(projectPath('/api/calendar/drafts/extract', projectId), jsonRequest('POST', { resource_id: resourceId })));
   return result.drafts.map(toCalendarDraftItem);

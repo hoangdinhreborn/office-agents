@@ -125,6 +125,31 @@ def check_reviewed_email(message_id: uuid.UUID, project_id: str = Depends(projec
     return check_chat_email(db, project_id, str(message_id))
 
 
+@router.delete("/email-drafts/{message_id}", status_code=204)
+def delete_reviewed_email_draft(message_id: uuid.UUID, project_id: str = Depends(project_scope), db: Session = Depends(get_db)):
+    msg = (
+        db.query(ChatMessageRecord)
+        .join(ChatSessionRecord, ChatSessionRecord.id == ChatMessageRecord.session_id)
+        .filter(ChatMessageRecord.id == str(message_id), ChatSessionRecord.project_id == project_id)
+        .first()
+    )
+    if not msg:
+        raise HTTPException(404, "Không tìm thấy bản nháp email trong dự án.")
+    try:
+        metadata = json.loads(msg.metadata_json or "{}")
+    except json.JSONDecodeError:
+        metadata = {}
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("email_draft"), dict):
+        raise HTTPException(404, "Không tìm thấy bản nháp email trong dự án.")
+    existing = chat_email_view(db, msg.id, project_id, metadata["email_draft"])
+    if existing and existing.status == "sent":
+        raise HTTPException(409, "Email đã gửi; không thể xóa bản nháp.")
+    metadata.pop("email_draft", None)
+    msg.metadata_json = json.dumps(metadata, ensure_ascii=False)
+    db.commit()
+    return None
+
+
 def _load_session_history(db: Session, session_id: str, limit: int = 12) -> List[Dict[str, str]]:
     records = (
         db.query(ChatMessageRecord)
