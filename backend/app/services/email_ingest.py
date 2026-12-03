@@ -113,9 +113,10 @@ def _analyze_saved_record(db: Session, record: EmailProcessedRecord):
     # Refresh the derived memory after a successful analysis, including poller
     # work when no browser is open. A report-file error must not fail the email.
     from fastapi import HTTPException
-    from app.services.daily_overview import daily_overview
+    from app.services.daily_overview import daily_overview, trigger_daily_overview_update
     try:
         daily_overview(db, record.project_id)
+        trigger_daily_overview_update(record.project_id, f"Phân tích email: {record.subject}")
     except (OSError, HTTPException):
         logger.warning("Chưa cập nhật được báo cáo ngày; sẽ tạo lại khi mở dự án hoặc chat.")
 

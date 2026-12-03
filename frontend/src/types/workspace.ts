@@ -286,6 +286,7 @@ export interface DailyOverview {
   email_count: number;
   highlight_ids: string[];
   max_words: number;
+  is_updating?: boolean;
 }
 
 export interface Project {

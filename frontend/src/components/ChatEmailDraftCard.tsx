@@ -21,6 +21,7 @@ export function ChatEmailDraftCard({
 }) {
   const secrets = useWorkspaceStore((s) => s.projectSecrets[projectId] ?? EMPTY_SECRETS);
   const updateChatEmailDraft = useWorkspaceStore((s) => s.updateChatEmailDraft);
+  const watchDailyOverviewUpdate = useWorkspaceStore((s) => s.watchDailyOverviewUpdate);
   const addToast = useWorkspaceStore((s) => s.addToast);
   const formRef = useRef<HTMLFormElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -89,6 +90,7 @@ export function ChatEmailDraftCard({
       if (next.status === 'sent') {
         setEditorBody({ text: next.body, html: next.body_html });
         setUploads([]);
+        watchDailyOverviewUpdate(projectId);
         addToast('success', 'Đã gửi email qua Gmail.');
       }
       setError(next.error);

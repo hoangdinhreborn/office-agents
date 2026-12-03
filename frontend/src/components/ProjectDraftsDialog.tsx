@@ -3,12 +3,14 @@ import {
   IconArrowLeft,
   IconBulb,
   IconCalendarEvent,
+  IconCheck,
   IconChevronRight,
   IconFileTypePdf,
   IconMail,
   IconMailForward,
   IconMessage,
   IconNotes,
+  IconTrash,
   IconX,
 } from '@tabler/icons-react';
 import { Dialog } from 'radix-ui';
@@ -28,13 +30,19 @@ import type {
 import { CalendarDraftDialog } from './CalendarDraftForm';
 import { ChatEmailDraftCard } from './ChatEmailDraftCard';
 import { CitationMarkdown } from './CitationMarkdown';
+import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
 import { ReplyMailDialog } from './ReplyMailDialog';
 
 type DraftsTab = 'proposals' | 'calendar';
 
 type DetailView =
   | { kind: 'email'; draftId: string; sessionId: string; sessionTitle: string }
-  | { kind: 'solution'; resourceId: string };
+  | { kind: 'solution'; resourceId: string; focusSolutionId?: string };
+
+type DeleteTarget =
+  | { kind: 'email'; id: string; label: string }
+  | { kind: 'solution'; id: string; label: string }
+  | { kind: 'calendar'; id: string; label: string };
 
 interface PendingEmailDraftEntry {
   draft: ChatEmailDraft;
@@ -52,6 +60,9 @@ interface ProjectDraftsDialogProps {
   open: boolean;
   onClose: () => void;
   project: Project;
+  initialResourceId?: string;
+  initialSolutionId?: string;
+  initialTab?: DraftsTab;
 }
 
 const PAGE_LIMIT = 20;
@@ -135,18 +146,32 @@ export function countPendingProjectDrafts(
   );
 }
 
-export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDialogProps) {
+export function ProjectDraftsDialog({
+  open,
+  onClose,
+  project,
+  initialResourceId,
+  initialSolutionId,
+  initialTab,
+}: ProjectDraftsDialogProps) {
   const secrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
   const chatSessions = useWorkspaceStore((s) => s.chatSessions);
   const openChatSession = useWorkspaceStore((s) => s.openChatSession);
   const setRightTabOpen = useWorkspaceStore((s) => s.setRightTabOpen);
   const closePdfViewer = useWorkspaceStore((s) => s.closePdfViewer);
   const setResourceToolbarTab = useWorkspaceStore((s) => s.setResourceToolbarTab);
+  const deleteCalendarDraft = useWorkspaceStore((s) => s.deleteCalendarDraft);
+  const deleteChatEmailDraft = useWorkspaceStore((s) => s.deleteChatEmailDraft);
+  const deleteResourceSolutions = useWorkspaceStore((s) => s.deleteResourceSolutions);
+  const addToast = useWorkspaceStore((s) => s.addToast);
 
   const openerRef = useRef<Element | null>(null);
+  const focusedSolutionRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<DraftsTab>('proposals');
   const [detail, setDetail] = useState<DetailView | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_LIMIT);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deleteTargets, setDeleteTargets] = useState<DeleteTarget[] | null>(null);
   const [serverCalendarDrafts, setServerCalendarDrafts] = useState<CalendarDraftItem[] | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
   const [calendarError, setCalendarError] = useState<string | null>(null);
@@ -200,15 +225,22 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
   useEffect(() => {
     if (!open) return;
     openerRef.current = document.activeElement;
-    setDetail(null);
+    setSelectedIds([]);
+    setDeleteTargets(null);
     setVisibleLimit(PAGE_LIMIT);
-    const proposalTotal =
-      collectPendingEmailDrafts(project.id, chatSessions).length +
-      collectPendingSolutions(project).length;
-    const calendarTotal = collectStoreCalendarDrafts(project, chatSessions).length;
-    setActiveTab(proposalTotal === 0 && calendarTotal > 0 ? 'calendar' : 'proposals');
+    if (initialResourceId) {
+      setActiveTab('proposals');
+      setDetail({ kind: 'solution', resourceId: initialResourceId, focusSolutionId: initialSolutionId });
+    } else {
+      setDetail(null);
+      const proposalTotal =
+        collectPendingEmailDrafts(project.id, chatSessions).length +
+        collectPendingSolutions(project).length;
+      const calendarTotal = collectStoreCalendarDrafts(project, chatSessions).length;
+      setActiveTab(initialTab ?? (proposalTotal === 0 && calendarTotal > 0 ? 'calendar' : 'proposals'));
+    }
     void loadServerCalendarDrafts();
-  }, [open, project.id, loadServerCalendarDrafts]);
+  }, [open, project.id, initialResourceId, initialSolutionId, initialTab, loadServerCalendarDrafts]);
 
   const resourceById = useMemo(
     () => new Map(project.resources.map((resource) => [resource.id, resource])),
@@ -248,8 +280,16 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
 
   const activeSolutionDetail = useMemo(() => {
     if (detail?.kind !== 'solution') return null;
-    return pendingSolutions.find((item) => item.resource.id === detail.resourceId) ?? null;
-  }, [detail, pendingSolutions]);
+    const resource = project.resources.find((item) => item.id === detail.resourceId);
+    if (!resource || resource.solutions.length === 0) return null;
+    return { resource, solutions: resource.solutions };
+  }, [detail, project.resources]);
+
+  useEffect(() => {
+    if (detail?.kind === 'solution' && detail.focusSolutionId && focusedSolutionRef.current) {
+      focusedSolutionRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [detail]);
 
   // Automatically return to list if the inspected draft was just sent/resolved.
   useEffect(() => {
@@ -269,6 +309,108 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
 
   const visibleProposals = proposalItems.slice(0, visibleLimit);
   const visibleCalendar = pendingCalendarDrafts.slice(0, visibleLimit);
+
+  const currentTabIds = useMemo(
+    () =>
+      activeTab === 'proposals'
+        ? proposalItems.map((item) => item.id)
+        : pendingCalendarDrafts.map((item) => `calendar:${item.id}`),
+    [activeTab, proposalItems, pendingCalendarDrafts]
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedInTabCount = useMemo(
+    () => currentTabIds.filter((id) => selectedSet.has(id)).length,
+    [currentTabIds, selectedSet]
+  );
+  const allInTabSelected = currentTabIds.length > 0 && selectedInTabCount === currentTabIds.length;
+
+  const toggleSelectItem = (key: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]
+    );
+  };
+
+  const toggleSelectAllInTab = () => {
+    if (allInTabSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(currentTabIds);
+    }
+  };
+
+  const buildSelectedDeleteTargets = (): DeleteTarget[] => {
+    const targets: DeleteTarget[] = [];
+    if (activeTab === 'proposals') {
+      for (const item of proposalItems) {
+        if (!selectedSet.has(item.id)) continue;
+        if (item.kind === 'email') {
+          targets.push({
+            kind: 'email',
+            id: item.entry.draft.id,
+            label: detokenizeText(item.entry.draft.subject, secrets) || 'Nháp email chưa có tiêu đề',
+          });
+        } else {
+          const title =
+            item.entry.resource.type === 'mail'
+              ? item.entry.resource.subject
+              : item.entry.resource.fileName;
+          targets.push({ kind: 'solution', id: item.entry.resource.id, label: title });
+        }
+      }
+    } else {
+      for (const item of pendingCalendarDrafts) {
+        if (!selectedSet.has(`calendar:${item.id}`)) continue;
+        targets.push({
+          kind: 'calendar',
+          id: item.id,
+          label: detokenizeText(item.draft.title, secrets) || 'Nháp lịch chưa có tiêu đề',
+        });
+      }
+    }
+    return targets;
+  };
+
+  const confirmDeleteTargets = async (): Promise<boolean> => {
+    if (!deleteTargets || deleteTargets.length === 0) return false;
+    let deletedCount = 0;
+    const deletedCalendarIds = new Set<string>();
+    const deletedKeys = new Set<string>();
+    for (const target of deleteTargets) {
+      let ok = false;
+      if (target.kind === 'email') {
+        ok = await deleteChatEmailDraft(project.id, target.id);
+        if (ok) deletedKeys.add(`email:${target.id}`);
+      } else if (target.kind === 'solution') {
+        ok = await deleteResourceSolutions(project.id, target.id);
+        if (ok) deletedKeys.add(`solution:${target.id}`);
+      } else {
+        ok = await deleteCalendarDraft(project.id, target.id);
+        if (ok) {
+          deletedCalendarIds.add(target.id);
+          deletedKeys.add(`calendar:${target.id}`);
+        }
+      }
+      if (ok) deletedCount += 1;
+    }
+    if (deletedCalendarIds.size > 0) {
+      setServerCalendarDrafts((prev) =>
+        prev ? prev.filter((item) => !deletedCalendarIds.has(item.id)) : prev
+      );
+    }
+    if (deletedKeys.size > 0) {
+      setSelectedIds((prev) => prev.filter((id) => !deletedKeys.has(id)));
+    }
+    if (deletedCount > 0) {
+      addToast(
+        'success',
+        deletedCount === 1
+          ? `Đã xóa bản nháp “${deleteTargets[0].label}”.`
+          : `Đã xóa ${deletedCount} bản nháp.`
+      );
+    }
+    return deletedCount === deleteTargets.length;
+  };
 
   const showCalendarSkeleton =
     activeTab === 'calendar' && calendarLoading && pendingCalendarDrafts.length === 0;
@@ -290,7 +432,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
               if (openerRef.current instanceof HTMLElement) openerRef.current.focus();
             }}
             onEscapeKeyDown={(event) => {
-              if (calendarDialogDrafts || replyTarget) {
+              if (calendarDialogDrafts || replyTarget || deleteTargets) {
                 event.preventDefault();
                 return;
               }
@@ -299,7 +441,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                 setDetail(null);
               }
             }}
-            className="fixed left-1/2 top-1/2 z-40 w-[calc(100%-2rem)] max-w-[600px] h-[min(560px,82dvh)] -translate-x-1/2 -translate-y-1/2 rounded-[var(--ds-radius-xl)] bg-[var(--surface)] text-[var(--text)] elevated-container flex flex-col overflow-hidden"
+            className="fixed left-1/2 top-1/2 z-40 w-[calc(100%-2rem)] max-w-[780px] h-[min(680px,86dvh)] -translate-x-1/2 -translate-y-1/2 rounded-[var(--ds-radius-xl)] bg-[var(--surface)] text-[var(--text)] elevated-container flex flex-col overflow-hidden"
           >
             {/* Canonical Center Header: Title-only (or Back + detail title) */}
             <div className="flex items-center justify-between gap-2 px-6 py-4 shrink-0">
@@ -360,6 +502,7 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                           onClick={() => {
                             setActiveTab(tab.id);
                             setVisibleLimit(PAGE_LIMIT);
+                            setSelectedIds([]);
                           }}
                           className={`flex-1 h-9 px-3 rounded-[var(--ds-radius-xs)] text-[13px] leading-[18px] font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
                             isActive
@@ -377,6 +520,44 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                       );
                     })}
                   </div>
+
+                  {currentTabIds.length > 0 && (
+                    <div className="mt-3 flex items-center justify-between gap-2 min-h-[32px]">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={allInTabSelected}
+                          onChange={toggleSelectAllInTab}
+                          className="w-4 h-4 accent-[#14213D] dark:accent-[#A8B5CE] shrink-0 cursor-pointer"
+                        />
+                        <span className="text-[12px] leading-[16px] font-semibold text-[var(--text-body)] tabular-nums">
+                          {selectedInTabCount > 0
+                            ? `Đã chọn ${selectedInTabCount}/${currentTabIds.length}`
+                            : 'Chọn tất cả'}
+                        </span>
+                      </label>
+
+                      {selectedInTabCount > 0 && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedIds([])}
+                            className="h-8 px-2.5 rounded-[var(--ds-radius-xs)] bg-transparent text-[12px] font-semibold text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-card-hover)] transition-colors cursor-pointer"
+                          >
+                            Bỏ chọn
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTargets(buildSelectedDeleteTargets())}
+                            className="h-8 px-3 rounded-[var(--ds-radius-xs)] bg-[var(--destroy-bg)] text-[var(--destroy-fg)] hover:text-[var(--destroy-fg-hover)] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <IconTrash size={14} stroke={1.8} className="shrink-0" />
+                            <span>Xóa đã chọn ({selectedInTabCount})</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Single Scroll Owner with focus-bleed clearance */}
@@ -432,83 +613,132 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                                     (draft.to.length > 2 ? ` +${draft.to.length - 2}` : '')
                                   : 'Chưa có người nhận';
 
+                              const draftTitle = detokenizeText(draft.subject, secrets) || 'Nháp email chưa có tiêu đề';
+                              const isSelected = selectedSet.has(item.id);
                               return (
-                                <button
+                                <div
                                   key={item.id}
-                                  type="button"
-                                  onClick={() =>
-                                    setDetail({
-                                      kind: 'email',
-                                      draftId: draft.id,
-                                      sessionId,
-                                      sessionTitle,
-                                    })
-                                  }
-                                  className="w-full text-left rounded-[var(--ds-radius-md)] bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)] px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer"
+                                  className={`group rounded-[var(--ds-radius-md)] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors ${
+                                    isSelected
+                                      ? 'bg-[var(--surface-control)]'
+                                      : 'bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)]'
+                                  }`}
                                 >
-                                  <IconMailForward
-                                    size={18}
-                                    stroke={1.75}
-                                    className="text-[var(--text-muted)] shrink-0"
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    aria-label={`Chọn nháp email ${draftTitle}`}
+                                    onChange={() => toggleSelectItem(item.id)}
+                                    className="w-4 h-4 accent-[#14213D] dark:accent-[#A8B5CE] shrink-0 cursor-pointer"
                                   />
-                                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                    <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
-                                      {detokenizeText(draft.subject, secrets) || 'Nháp email chưa có tiêu đề'}
-                                    </span>
-                                    <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate">
-                                      Nháp email · {recipientSummary}
-                                    </span>
-                                  </div>
-                                  {isException && (
-                                    <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--warning-bg)] text-[var(--warning-fg)] text-[12px] leading-[16px] font-semibold whitespace-nowrap shrink-0">
-                                      {draft.status === 'failed' ? 'Gửi lỗi' : 'Chờ xác nhận'}
-                                    </span>
-                                  )}
-                                  <IconChevronRight
-                                    size={16}
-                                    stroke={1.8}
-                                    className="text-[var(--text-muted)] shrink-0"
-                                  />
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDetail({
+                                        kind: 'email',
+                                        draftId: draft.id,
+                                        sessionId,
+                                        sessionTitle,
+                                      })
+                                    }
+                                    className="min-w-0 flex-1 text-left flex items-center gap-3 py-0.5 bg-transparent cursor-pointer"
+                                  >
+                                    <IconMailForward
+                                      size={18}
+                                      stroke={1.75}
+                                      className="text-[var(--text-muted)] shrink-0"
+                                    />
+                                    <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                                      <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
+                                        {draftTitle}
+                                      </span>
+                                      <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate">
+                                        Nháp email · {recipientSummary}
+                                      </span>
+                                    </div>
+                                    {isException && (
+                                      <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--warning-bg)] text-[var(--warning-fg)] text-[12px] leading-[16px] font-semibold whitespace-nowrap shrink-0">
+                                        {draft.status === 'failed' ? 'Gửi lỗi' : 'Chờ xác nhận'}
+                                      </span>
+                                    )}
+                                    <IconChevronRight
+                                      size={16}
+                                      stroke={1.8}
+                                      className="text-[var(--text-muted)] shrink-0"
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Xóa nháp email ${draftTitle}`}
+                                    title="Xóa nháp email"
+                                    onClick={() =>
+                                      setDeleteTargets([{ kind: 'email', id: draft.id, label: draftTitle }])
+                                    }
+                                    className="size-8 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center shrink-0 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)]"
+                                  >
+                                    <IconTrash size={16} stroke={1.75} className="shrink-0" />
+                                  </button>
+                                </div>
                               );
                             }
 
                             const { resource, solutions } = item.entry;
                             const title = resource.type === 'mail' ? resource.subject : resource.fileName;
                             const excerpt = summarizeMarkdownLine(solutions[0]?.titleMarkdown || '', secrets);
+                            const isSelected = selectedSet.has(item.id);
 
                             return (
-                              <button
+                              <div
                                 key={item.id}
-                                type="button"
-                                onClick={() => {
-                                  if (solutions.length === 1) {
-                                    setReplyTarget({ resource, solution: solutions[0], index: 0 });
-                                  } else {
-                                    setDetail({ kind: 'solution', resourceId: resource.id });
-                                  }
-                                }}
-                                className="w-full text-left rounded-[var(--ds-radius-md)] bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)] px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer"
+                                className={`group rounded-[var(--ds-radius-md)] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[var(--surface-control)]'
+                                    : 'bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)]'
+                                }`}
                               >
-                                <IconBulb
-                                  size={18}
-                                  stroke={1.75}
-                                  className="text-[var(--text-muted)] shrink-0"
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  aria-label={`Chọn đề xuất ${title}`}
+                                  onChange={() => toggleSelectItem(item.id)}
+                                  className="w-4 h-4 accent-[#14213D] dark:accent-[#A8B5CE] shrink-0 cursor-pointer"
                                 />
-                                <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                  <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
-                                    {title}
-                                  </span>
-                                  <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
-                                    {solutions.length} phương án{excerpt ? ` · ${excerpt}` : ''}
-                                  </span>
-                                </div>
-                                <IconChevronRight
-                                  size={16}
-                                  stroke={1.8}
-                                  className="text-[var(--text-muted)] shrink-0"
-                                />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDetail({ kind: 'solution', resourceId: resource.id })}
+                                  className="min-w-0 flex-1 text-left flex items-center gap-3 py-0.5 bg-transparent cursor-pointer"
+                                >
+                                  <IconBulb
+                                    size={18}
+                                    stroke={1.75}
+                                    className="text-[var(--text-muted)] shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                                    <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
+                                      {title}
+                                    </span>
+                                    <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
+                                      {solutions.length} phương án{excerpt ? ` · ${excerpt}` : ''}
+                                    </span>
+                                  </div>
+                                  <IconChevronRight
+                                    size={16}
+                                    stroke={1.8}
+                                    className="text-[var(--text-muted)] shrink-0"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Xóa phương án đề xuất của ${title}`}
+                                  title="Xóa phương án đề xuất"
+                                  onClick={() =>
+                                    setDeleteTargets([{ kind: 'solution', id: resource.id, label: title }])
+                                  }
+                                  className="size-8 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center shrink-0 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)]"
+                                >
+                                  <IconTrash size={16} stroke={1.75} className="shrink-0" />
+                                </button>
+                              </div>
                             );
                           })}
 
@@ -575,43 +805,73 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                                 ? 'Cần bổ sung'
                                 : null;
 
+                            const calendarKey = `calendar:${item.id}`;
+                            const draftTitle = detokenizeText(item.draft.title, secrets) || 'Nháp lịch chưa có tiêu đề';
+                            const isSelected = selectedSet.has(calendarKey);
+
                             return (
-                              <button
+                              <div
                                 key={item.id}
-                                type="button"
-                                onClick={() =>
-                                  setCalendarDialogDrafts([
-                                    item,
-                                    ...pendingCalendarDrafts.filter((row) => row.id !== item.id),
-                                  ])
-                                }
-                                className="w-full text-left rounded-[var(--ds-radius-md)] bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)] px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer"
+                                className={`group rounded-[var(--ds-radius-md)] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[var(--surface-control)]'
+                                    : 'bg-[var(--surface-recessed)] hover:bg-[var(--surface-card-hover)]'
+                                }`}
                               >
-                                <IconCalendarEvent
-                                  size={18}
-                                  stroke={1.75}
-                                  className="text-[var(--text-muted)] shrink-0"
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  aria-label={`Chọn nháp lịch ${draftTitle}`}
+                                  onChange={() => toggleSelectItem(calendarKey)}
+                                  className="w-4 h-4 accent-[#14213D] dark:accent-[#A8B5CE] shrink-0 cursor-pointer"
                                 />
-                                <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                  <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
-                                    {detokenizeText(item.draft.title, secrets) || 'Nháp lịch chưa có tiêu đề'}
-                                  </span>
-                                  <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
-                                    {item.draft.date ? formatDateVi(item.draft.date) : 'Chưa có ngày'} · {timeLabel}
-                                    {sourceName ? ` · ${sourceName}` : ''}
-                                  </span>
-                                </div>
-                                {exceptionLabel && (
-                                  <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--warning-bg)] text-[var(--warning-fg)] text-[12px] leading-[16px] font-semibold whitespace-nowrap shrink-0">
-                                    {exceptionLabel}
-                                  </span>
-                                )}
-                                <IconChevronRight
-                                  size={16}
-                                  stroke={1.8}
-                                  className="text-[var(--text-muted)] shrink-0"
-                                />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCalendarDialogDrafts([
+                                      item,
+                                      ...pendingCalendarDrafts.filter((row) => row.id !== item.id),
+                                    ])
+                                  }
+                                  className="min-w-0 flex-1 text-left flex items-center gap-3 py-0.5 bg-transparent cursor-pointer"
+                                >
+                                  <IconCalendarEvent
+                                    size={18}
+                                    stroke={1.75}
+                                    className="text-[var(--text-muted)] shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                                    <span className="text-[14px] leading-[20px] font-semibold text-[var(--text)] truncate">
+                                      {draftTitle}
+                                    </span>
+                                    <span className="text-[12px] leading-[16px] text-[var(--text-muted)] truncate tabular-nums">
+                                      {item.draft.date ? formatDateVi(item.draft.date) : 'Chưa có ngày'} · {timeLabel}
+                                      {sourceName ? ` · ${sourceName}` : ''}
+                                    </span>
+                                  </div>
+                                  {exceptionLabel && (
+                                    <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--warning-bg)] text-[var(--warning-fg)] text-[12px] leading-[16px] font-semibold whitespace-nowrap shrink-0">
+                                      {exceptionLabel}
+                                    </span>
+                                  )}
+                                  <IconChevronRight
+                                    size={16}
+                                    stroke={1.8}
+                                    className="text-[var(--text-muted)] shrink-0"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Xóa nháp lịch ${draftTitle}`}
+                                  title="Xóa nháp lịch"
+                                  onClick={() =>
+                                    setDeleteTargets([{ kind: 'calendar', id: item.id, label: draftTitle }])
+                                  }
+                                  className="size-8 rounded-[var(--ds-radius-sm)] p-0 flex items-center justify-center shrink-0 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-[var(--text-muted)] hover:bg-[var(--destroy-bg)] hover:text-[var(--destroy-fg)]"
+                                >
+                                  <IconTrash size={16} stroke={1.75} className="shrink-0" />
+                                </button>
+                              </div>
                             );
                           })}
 
@@ -683,50 +943,88 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
                     </button>
                   </div>
 
-                  <div className="flex flex-col gap-2.5">
-                    {activeSolutionDetail.solutions.map((solution, idx) => (
-                      <div
-                        key={solution.id}
-                        className="rounded-[var(--ds-radius-md)] bg-[var(--surface-recessed)] p-4 flex flex-col gap-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[14px] font-semibold text-[var(--text)]">
-                            Giải pháp {idx + 1}
-                          </span>
-                          {idx === 0 && (
-                            <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--surface-control)] text-[var(--accent-ink)] text-[12px] font-semibold">
-                              Đề xuất
+                  <div className="flex flex-col gap-3">
+                    {activeSolutionDetail.solutions.map((solution, idx) => {
+                      const isOptimal = idx === 0;
+                      const isChosen = activeSolutionDetail.resource.selectedSolutionId === solution.id;
+                      const isFocused = detail.focusSolutionId === solution.id;
+                      return (
+                        <div
+                          key={solution.id}
+                          ref={isFocused ? focusedSolutionRef : undefined}
+                          className={`rounded-[var(--ds-radius-md)] bg-[var(--surface-recessed)] p-4 flex flex-col gap-3 ${
+                            isFocused
+                              ? 'ring-1 ring-[var(--accent)]'
+                              : isChosen
+                                ? 'ring-1 ring-[var(--success-fg)]/45'
+                                : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[15px] leading-[22px] font-bold text-[var(--text)]">
+                              Giải pháp {idx + 1}
                             </span>
+                            <div className="flex items-center gap-1.5">
+                              {isChosen && (
+                                <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--success-bg)] text-[var(--success-fg)] text-[12px] leading-[16px] font-semibold inline-flex items-center gap-1 whitespace-nowrap">
+                                  <IconCheck size={12} stroke={2.25} />
+                                  <span>Đã gửi</span>
+                                </span>
+                              )}
+                              {isOptimal && (
+                                <span className="px-2 py-0.5 rounded-[var(--ds-radius-xs)] bg-[var(--surface-control)] text-[var(--accent-ink)] text-[12px] leading-[16px] font-semibold whitespace-nowrap">
+                                  Đề xuất
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <CitationMarkdown
+                            content={solution.titleMarkdown}
+                            project={project}
+                            targetResourceId={activeSolutionDetail.resource.id}
+                            compact
+                          />
+                          {solution.prosConsMarkdown?.trim() && (
+                            <>
+                              <div className="h-px w-full bg-[var(--divider)]" />
+                              <div className="flex flex-col gap-1.5">
+                                <span className="text-[12px] leading-[16px] font-bold tracking-[0.04em] text-[var(--text-muted)]">
+                                  Ưu &amp; nhược điểm
+                                </span>
+                                <CitationMarkdown
+                                  content={solution.prosConsMarkdown}
+                                  project={project}
+                                  targetResourceId={activeSolutionDetail.resource.id}
+                                  compact
+                                />
+                              </div>
+                            </>
                           )}
+                          <div className="flex justify-end pt-1 border-t border-[var(--divider)]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReplyTarget({
+                                  resource: activeSolutionDetail.resource,
+                                  solution,
+                                  index: idx,
+                                })
+                              }
+                              className={`h-9 px-3.5 rounded-[var(--ds-radius-sm)] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                isChosen
+                                  ? 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[var(--surface-card-hover)]'
+                                  : isOptimal
+                                    ? 'bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)]'
+                                    : 'bg-transparent border border-[var(--border)] text-[var(--text)] hover:border-[var(--border-hover)]'
+                              }`}
+                            >
+                              <IconMailForward size={15} stroke={1.8} className="shrink-0" />
+                              <span>{isChosen ? 'Soạn lại phản hồi' : 'Chọn & soạn phản hồi'}</span>
+                            </button>
+                          </div>
                         </div>
-                        <CitationMarkdown
-                          content={solution.titleMarkdown}
-                          project={project}
-                          targetResourceId={activeSolutionDetail.resource.id}
-                          compact
-                        />
-                        <div className="flex justify-end pt-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReplyTarget({
-                                resource: activeSolutionDetail.resource,
-                                solution,
-                                index: idx,
-                              })
-                            }
-                            className={`h-9 px-3.5 rounded-[var(--ds-radius-sm)] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                              idx === 0
-                                ? 'bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)]'
-                                : 'bg-transparent border border-[var(--border)] text-[var(--text)] hover:border-[var(--border-hover)]'
-                            }`}
-                          >
-                            <IconMailForward size={15} stroke={1.8} className="shrink-0" />
-                            <span>Chọn &amp; soạn phản hồi</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -758,6 +1056,27 @@ export function ProjectDraftsDialog({ open, onClose, project }: ProjectDraftsDia
           solutionIndex={replyTarget.index}
         />
       )}
+
+      {/* Confirmation dialog for deleting single or multiple drafts */}
+      <ConfirmDeleteDialog
+        open={Boolean(deleteTargets && deleteTargets.length > 0)}
+        title={
+          deleteTargets && deleteTargets.length > 1
+            ? `Xóa ${deleteTargets.length} bản nháp?`
+            : 'Xóa bản nháp?'
+        }
+        description={
+          deleteTargets && deleteTargets.length > 1
+            ? `Xóa vĩnh viễn ${deleteTargets.length} bản nháp đã chọn khỏi dự án. Hành động này không thể hoàn tác.`
+            : deleteTargets?.[0]
+              ? `Xóa vĩnh viễn bản nháp “${deleteTargets[0].label}” khỏi dự án.`
+              : ''
+        }
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteTargets(null);
+        }}
+        onConfirm={confirmDeleteTargets}
+      />
     </>
   );
 }

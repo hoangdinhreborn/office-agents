@@ -54,6 +54,19 @@ def save_draft(draft_id: str, req: DraftUpdate, project_id: str = Depends(projec
     return workflow.update_draft(db, workflow.get_draft(db, project_id, draft_id), req.draft, req.expected_revision)
 
 
+@router.delete("/drafts/{draft_id}", status_code=204)
+def delete_draft(draft_id: str, project_id: str = Depends(project_scope), db: Session = Depends(get_db)):
+    draft = workflow.get_draft(db, project_id, draft_id)
+    if draft.approved_event_id:
+        raise HTTPException(409, "Lịch đã được duyệt; hãy hủy lịch thay vì xóa nháp.")
+    owned_query(db, CalendarRecord, project_id).filter(CalendarRecord.draft_id == draft.id).update(
+        {"draft_id": None}, synchronize_session=False
+    )
+    db.delete(draft)
+    db.commit()
+    return Response(status_code=204)
+
+
 @router.post("/drafts/extract")
 @router.post("/extract-and-schedule")
 def extract_schedule(req: ExtractScheduleRequest, project_id: str = Depends(project_scope), db: Session = Depends(get_db)):

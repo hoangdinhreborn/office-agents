@@ -219,6 +219,7 @@ export function ReplyMailDialog({
   solutionIndex,
 }: ReplyMailDialogProps) {
   const sendSolutionReplyMail = useWorkspaceStore((s) => s.sendSolutionReplyMail);
+  const watchDailyOverviewUpdate = useWorkspaceStore((s) => s.watchDailyOverviewUpdate);
   const secrets = useWorkspaceStore((s) => s.projectSecrets[project.id] ?? EMPTY_SECRETS);
   const selectedModelId = useWorkspaceStore((s) => s.selectedModelId);
 
@@ -531,8 +532,9 @@ export function ReplyMailDialog({
       checkingSendHistory = false;
       const draft = await emailReplyApi.draftReply(project.id, resource.id, solution.id, recipients, cc, attachments, linkItems, selectedModelId, forceDraft);
       if (version !== draftRequestRef.current) return;
+      if (draft.should_reply) watchDailyOverviewUpdate(project.id);
       setSubject(draft.subject); setEditorBody({ text: draft.body });
-      setDraftNote(draft.should_reply ? null : draft.note || 'Phương án này là việc nội bộ, không cần phản hồi người gửi. Bạn vẫn có thể tự soạn thư nếu muốn.');
+      setDraftNote(draft.should_reply ? null : draft.note || 'Email này không cần phản hồi (bản tin tự động hoặc việc nội bộ); đã chặn gửi email.');
     } catch (error) {
       if (version === draftRequestRef.current) setFormError(
         error instanceof DOMException && ['TimeoutError', 'AbortError'].includes(error.name)
@@ -545,11 +547,16 @@ export function ReplyMailDialog({
     }
   }
 
-  const handleRegenerateBody = () => { void requestDraft(toEmails, ccEmails, files, links, true); };
+  const replyBlocked = Boolean(draftNote);
+  const handleRegenerateBody = () => { if (!replyBlocked) void requestDraft(toEmails, ccEmails, files, links, true); };
 
   const handleSubmitSend = async () => {
     if (sendingRef.current || isDrafting || !historyReady) return;
     if (!pendingSendId) {
+      if (replyBlocked) {
+        setFormError(detokenizeText(draftNote || 'Email này không cần phản hồi; đã chặn gửi.', secrets));
+        return;
+      }
       if (recipientInput.trim()) { setFormError('Nhấn Enter để thêm địa chỉ đang nhập vào To/CC trước khi gửi.'); return; }
       if (!toEmails.length || [...toEmails, ...ccEmails].some((email) => !memberEmailSchema.safeParse(email).success)) {
         setFormError('Cần ít nhất một người nhận To hợp lệ.'); return;
@@ -1149,16 +1156,22 @@ export function ReplyMailDialog({
               >
                 Nội dung email
               </label>
-              <button
-                type="button"
-                onClick={handleRegenerateBody}
-                className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent-ink)] hover:underline cursor-pointer"
-              >
-                <IconRefresh size={13} stroke={2} />
-                <span>{draftNote ? 'Vẫn soạn nháp' : body.trim() ? 'Soạn lại' : 'Soạn nháp'}</span>
-              </button>
+              {!replyBlocked && (
+                <button
+                  type="button"
+                  onClick={handleRegenerateBody}
+                  className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent-ink)] hover:underline cursor-pointer"
+                >
+                  <IconRefresh size={13} stroke={2} />
+                  <span>{body.trim() ? 'Soạn lại' : 'Soạn nháp'}</span>
+                </button>
+              )}
             </div>
-            {draftNote && <p role="status" className="text-[13px] text-[var(--text-muted)]">{detokenizeText(draftNote, secrets)}</p>}
+            {draftNote && (
+              <div role="status" className="rounded-[10px] bg-[var(--warning-bg)] text-[var(--warning-fg)] px-3.5 py-2.5 text-[13px] leading-[19px] font-medium">
+                {detokenizeText(draftNote, secrets)} — Chức năng gửi email đã bị chặn.
+              </div>
+            )}
             {isDrafting && <span role="status" className="sr-only">{historyReady ? 'Đang soạn nháp email…' : 'Đang kiểm tra trạng thái gửi…'}</span>}
             <EmailBodyEditor id="reply-body-editor" value={visibleBody} onChange={setEditorBody}
               disabled={isSending || Boolean(pendingSendId)} loading={isDrafting} />
@@ -1192,7 +1205,7 @@ export function ReplyMailDialog({
             </button>
             <button
               type="button"
-              disabled={isSending || isDrafting || !historyReady || (!pendingSendId && (!body.trim() || !subject.trim() || !toEmails.length))}
+              disabled={isSending || isDrafting || !historyReady || (!pendingSendId && (replyBlocked || !body.trim() || !subject.trim() || !toEmails.length))}
               onClick={handleSubmitSend}
               className="h-9 px-5 rounded-[8px] bg-[var(--accent)] text-[var(--primary-500)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >

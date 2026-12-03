@@ -86,6 +86,13 @@ interface WorkspaceState {
   syncingMailProjectIds: string[];
   pendingMailRoutes: Record<string, PendingMailRoute[]>;
   uploadingPdfProjectId: string | null;
+  updatingDailyOverviewProjectIds: string[];
+  draftsDialogTarget: {
+    projectId: string;
+    resourceId?: string;
+    solutionId?: string;
+    tab?: 'proposals' | 'calendar';
+  } | null;
 
   // Chat & Local LLM state
   selectedModelId: string;
@@ -149,12 +156,21 @@ interface WorkspaceState {
   ) => void;
   openMailOverviewReportPdf: (projectId: string) => void;
   closePdfViewer: () => void;
+  watchDailyOverviewUpdate: (projectId: string) => void;
   syncProjectEmails: (projectId: string, resumeOnly?: boolean) => Promise<void>;
   routeMailToProject: (projectId: string, messageId: string) => Promise<void>;
   updateMailUrgency: (projectId: string, resourceId: string, urgency: MailUrgency) => Promise<void>;
   retryEmailAnalysis: (projectId: string, resourceId: string) => Promise<void>;
   uploadPdfFile: (projectId: string, file: File) => Promise<void>;
   deleteResource: (projectId: string, resource: ResourceItem) => Promise<boolean>;
+  openDraftsDialog: (
+    projectId: string,
+    options?: { resourceId?: string; solutionId?: string; tab?: 'proposals' | 'calendar' }
+  ) => void;
+  closeDraftsDialog: () => void;
+  deleteCalendarDraft: (projectId: string, draftId: string) => Promise<boolean>;
+  deleteChatEmailDraft: (projectId: string, messageId: string) => Promise<boolean>;
+  deleteResourceSolutions: (projectId: string, resourceId: string) => Promise<boolean>;
 
   // Actions — Solutions & Schedule
   regenerateSolutions: (
@@ -237,6 +253,7 @@ function preserveSelection(previous: ResourceItem[], incoming: ResourceItem[]): 
 }
 
 const secretLoadRequests = new Map<string, symbol>();
+const dailyOverviewWatchers = new Set<string>();
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingProjects: false,
@@ -368,6 +385,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const incoming = await workspaceApi.loadResources(projectId);
         set((state) => ({ projects: state.projects.map((project) => project.id === projectId
           ? { ...project, ...incoming, resources: preserveSelection(project.resources, incoming.resources) } : project) }));
+        if (incoming.dailyOverview?.is_updating) {
+          get().watchDailyOverviewUpdate(projectId);
+        }
       } else {
         const incoming = await workspaceApi.loadSessions(projectId);
         set((state) => {
@@ -423,6 +443,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   syncingMailProjectIds: [],
   pendingMailRoutes: {},
   uploadingPdfProjectId: null,
+  updatingDailyOverviewProjectIds: [],
+  draftsDialogTarget: null,
 
   selectedModelId: '',
   modelProviders: [],
@@ -744,6 +766,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   openMailOverviewReportPdf: (projectId) => {
+    void get().loadProjectSection(projectId, 'resources');
     set((state) => ({
       rightTabOpen: true,
       pdfViewer: {
@@ -761,6 +784,46 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       rightTabOpen:
         state.pdfViewer?.resourceId === MAIL_OVERVIEW_REPORT_ID ? false : state.rightTabOpen,
     })),
+
+  watchDailyOverviewUpdate: (projectId) => {
+    set((state) => ({
+      updatingDailyOverviewProjectIds: state.updatingDailyOverviewProjectIds.includes(projectId)
+        ? state.updatingDailyOverviewProjectIds
+        : [...state.updatingDailyOverviewProjectIds, projectId],
+    }));
+    if (dailyOverviewWatchers.has(projectId)) return;
+    dailyOverviewWatchers.add(projectId);
+    void (async () => {
+      try {
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 900 : 1500));
+          if (!get().projects.some((p) => p.id === projectId)) return;
+          const incoming = await workspaceApi.loadResources(projectId);
+          set((state) => ({
+            projects: state.projects.map((p) =>
+              p.id === projectId
+                ? {
+                    ...p,
+                    dailyOverview: incoming.dailyOverview,
+                    resources: preserveSelection(p.resources, incoming.resources),
+                  }
+                : p
+            ),
+          }));
+          if (!incoming.dailyOverview?.is_updating) break;
+        }
+      } catch {
+        // leave current report intact on transient network failure
+      } finally {
+        dailyOverviewWatchers.delete(projectId);
+        set((state) => ({
+          updatingDailyOverviewProjectIds: state.updatingDailyOverviewProjectIds.filter(
+            (id) => id !== projectId
+          ),
+        }));
+      }
+    })();
+  },
 
   syncProjectEmails: async (projectId, resumeOnly = false) => {
     if (mailSyncWatchers.has(projectId)) return;
@@ -843,6 +906,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       uploaded = true;
       const resources = await workspaceApi.loadResources(projectId);
       set((state) => ({ projects: state.projects.map((p) => p.id === projectId ? { ...p, dailyOverview: resources.dailyOverview, resources: preserveSelection(p.resources, resources.resources) } : p) }));
+      get().watchDailyOverviewUpdate(projectId);
       get().addToast('success', `Đã lưu ${file.name} vào dự án.`);
     } catch (error) {
       get().addToast('warning', uploaded ? 'PDF đã lưu ở backend nhưng chưa tải lại được danh sách. Mở lại dự án, không cần tải file lên lần nữa.' : describeError(error));
@@ -885,6 +949,101 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  openDraftsDialog: (projectId, options) => {
+    set({
+      draftsDialogTarget: {
+        projectId,
+        resourceId: options?.resourceId,
+        solutionId: options?.solutionId,
+        tab: options?.tab,
+      },
+    });
+  },
+
+  closeDraftsDialog: () => {
+    set({ draftsDialogTarget: null });
+  },
+
+  deleteCalendarDraft: async (projectId, draftId) => {
+    try {
+      await calendarApi.deleteDraft(projectId, draftId);
+      set((state) => ({
+        projects: state.projects.map((p) =>
+          p.id !== projectId
+            ? p
+            : {
+                ...p,
+                resources: p.resources.map((r) => ({
+                  ...r,
+                  scheduleDrafts: (r.scheduleDrafts || []).filter((item) => item.id !== draftId),
+                })),
+              }
+        ),
+        chatSessions: state.chatSessions.map((session) =>
+          session.projectId !== projectId
+            ? session
+            : {
+                ...session,
+                messages: session.messages.map((msg) => ({
+                  ...msg,
+                  calendarDrafts: (msg.calendarDrafts || []).filter((item) => item.id !== draftId),
+                })),
+              }
+        ),
+      }));
+      return true;
+    } catch (error) {
+      get().addToast('warning', describeError(error));
+      return false;
+    }
+  },
+
+  deleteChatEmailDraft: async (projectId, messageId) => {
+    try {
+      await workspaceApi.deleteChatEmailDraft(projectId, messageId);
+      set((state) => ({
+        chatSessions: state.chatSessions.map((session) =>
+          session.projectId !== projectId
+            ? session
+            : {
+                ...session,
+                messages: session.messages.map((msg) =>
+                  msg.id === messageId ? { ...msg, emailDraft: undefined } : msg
+                ),
+              }
+        ),
+      }));
+      return true;
+    } catch (error) {
+      get().addToast('warning', describeError(error));
+      return false;
+    }
+  },
+
+  deleteResourceSolutions: async (projectId, resourceId) => {
+    try {
+      await workspaceApi.deleteResourceSolutions(projectId, resourceId);
+      set((state) => ({
+        projects: state.projects.map((p) =>
+          p.id !== projectId
+            ? p
+            : {
+                ...p,
+                resources: p.resources.map((r) =>
+                  r.id !== resourceId
+                    ? r
+                    : { ...r, solutions: [], selectedSolutionId: undefined }
+                ),
+              }
+        ),
+      }));
+      return true;
+    } catch (error) {
+      get().addToast('warning', describeError(error));
+      return false;
+    }
+  },
+
   regenerateSolutions: async (projectId, resourceId, constraint) => {
     if (get().regeneratingSolutionsResourceId) return false;
     const resource = get().projects.find((p) => p.id === projectId)?.resources.find((r) => r.id === resourceId);
@@ -895,6 +1054,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((state) => ({ projects: state.projects.map((p) => p.id === projectId ? {
         ...p, resources: p.resources.map((r) => r.id === resourceId ? { ...r, ...result, selectedSolutionId: undefined } : r),
       } : p) }));
+      get().watchDailyOverviewUpdate(projectId);
       get().addToast('success', 'Đã cập nhật phương án và lưu ràng buộc.');
       return true;
     } catch (error) {
@@ -915,6 +1075,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((state) => ({ sentMails: [result, ...state.sentMails.filter((m) => m.id !== result.id)],
         projects: state.projects.map((p) => p.id === result.projectId ? { ...p, resources: p.resources.map((r) => r.id === result.resourceId
           ? { ...r, selectedSolutionId: result.solutionId, repliedAt: result.sentAt } : r) } : p) }));
+      get().watchDailyOverviewUpdate(payload.projectId);
       get().addToast('success', 'Gmail đã xác nhận gửi email.');
       // Refresh members independently; a failed refresh must not turn a confirmed
       // send into a failure that encourages the user to send another copy.

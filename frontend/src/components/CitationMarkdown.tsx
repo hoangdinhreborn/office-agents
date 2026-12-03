@@ -1,4 +1,4 @@
-import { IconBookmarkFilled } from '@tabler/icons-react';
+import { IconBookmarkFilled, IconBookmarkOff } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { PdfResource, Project, ProjectSecret } from '../types/workspace';
@@ -65,9 +65,18 @@ export function findPdfForCitation(
   const validPage = (pdf: PdfResource) => Boolean(pdf.fileUrl) &&
     Number.isInteger(page) && page >= 1 && page <= pdf.pageCount;
 
-  const sameName = (fileName: string, label: string) =>
-    fileName === label || redactTextWithSecrets(fileName, secrets) === label
-    || fileName === detokenizeText(label, secrets);
+  const sameName = (fileName: string, label: string) => {
+    const cleanFile = fileName.trim();
+    const cleanLabel = label.trim();
+    const detokenized = detokenizeText(cleanLabel, secrets).trim();
+    return (
+      cleanFile === cleanLabel ||
+      redactTextWithSecrets(cleanFile, secrets) === cleanLabel ||
+      cleanFile === detokenized ||
+      cleanFile.toLowerCase() === cleanLabel.toLowerCase() ||
+      cleanFile.toLowerCase() === detokenized.toLowerCase()
+    );
+  };
   let candidates: PdfResource[];
   if (targetResourceId) {
     const resource = project.resources.find((item) => item.id === targetResourceId);
@@ -78,9 +87,26 @@ export function findPdfForCitation(
       : project.resources.filter((item) => item.selected).flatMap((resource): PdfResource[] =>
           resource.type === 'pdf' ? [resource] : resource.attachedPdfs || []);
   }
-  if (sourceName) candidates = candidates.filter((pdf) => sameName(pdf.fileName, sourceName.trim()));
-  // A bare page citation or duplicate filename cannot reliably select one of several PDFs.
-  return candidates.length === 1 && validPage(candidates[0]) ? candidates[0] : null;
+  if (sourceName) {
+    const trimmedSource = sourceName.trim();
+    candidates = candidates.filter((pdf) => sameName(pdf.fileName, trimmedSource));
+    if (candidates.length === 0) {
+      candidates = pdfs.filter((pdf) => sameName(pdf.fileName, trimmedSource));
+    }
+  }
+  const validCandidates = candidates.filter(validPage);
+  if (validCandidates.length === 1) return validCandidates[0];
+  // When an explicit filename matches duplicate uploads of the same PDF, pick
+  // the currently selected copy or the most recently uploaded copy.
+  if (sourceName && validCandidates.length > 1) {
+    const selectedIds = new Set(
+      project.resources.filter((item) => item.selected).map((item) => item.id)
+    );
+    const selectedMatches = validCandidates.filter((pdf) => selectedIds.has(pdf.id));
+    const pool = selectedMatches.length > 0 ? selectedMatches : validCandidates;
+    return [...pool].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
+  }
+  return null;
 }
 
 export function extractCitationEntries(
@@ -165,10 +191,24 @@ export function CitationMarkdown({
               );
 
               const rangeEnd = Number(label.match(/[–-]\s*(\d+)$/)?.[1] ?? pageNum);
-              if (!targetPdf || rangeEnd < pageNum || rangeEnd > targetPdf.pageCount) return <span title="Trích dẫn chưa xác định được nguồn hoặc trang hợp lệ">{children}</span>;
+              const resolvedLabel = detokenizeText(label, secrets);
+              if (!targetPdf || rangeEnd < pageNum || rangeEnd > targetPdf.pageCount) {
+                return (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    title={`Tài liệu không tồn tại (${resolvedLabel})`}
+                    className="inline-flex items-center gap-1 align-baseline mx-0.5 px-2 py-0.5 rounded-[6px] bg-[var(--surface-recessed)] text-[var(--text-muted)] text-[12px] leading-[16px] font-medium opacity-75 cursor-not-allowed select-none"
+                  >
+                    <IconBookmarkOff size={12} stroke={1.75} className="shrink-0 opacity-75" />
+                    <span>Tài liệu không tồn tại</span>
+                  </button>
+                );
+              }
 
               const resolvedQuote = quote ? detokenizeText(quote, secrets) : undefined;
-              label = detokenizeText(label, secrets);
+              label = resolvedLabel;
               const isCurrentlyFocused =
                 Boolean(targetPdf) &&
                 pdfViewer?.resourceId === targetPdf?.id &&

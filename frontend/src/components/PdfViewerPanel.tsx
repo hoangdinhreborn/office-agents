@@ -59,7 +59,7 @@ export function PdfViewerPanel({
   const markEngineUnavailable = useCallback(() => setEngineUnavailable(true), []);
   const [citationStatus, setCitationStatus] = useState<CitationFocusResult | 'searching' | null>(null);
   const isGeneratedReport = pdf.id === MAIL_OVERVIEW_REPORT_ID || pdf.id.startsWith(`${MAIL_OVERVIEW_REPORT_ID}::`);
-  const reportContentKey = isGeneratedReport ? JSON.stringify(pdf.pages) : '';
+  const reportContentKey = isGeneratedReport ? (pdf.summaryMarkdown || JSON.stringify(pdf.pages)) : '';
 
   // Sync PDF viewer theme automatically when global app theme mode changes
   useEffect(() => {

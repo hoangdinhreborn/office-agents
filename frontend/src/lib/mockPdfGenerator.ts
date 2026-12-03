@@ -94,6 +94,329 @@ function buildContinuationPage(pdf: PdfResource, pageNumber: number): PdfPage {
   };
 }
 
+interface InlineRun {
+  text: string;
+  bold: boolean;
+  code: boolean;
+}
+
+function parseInlineMarkdown(input: string): InlineRun[] {
+  const cleaned = stripReportCitations(input).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  const runs: InlineRun[] = [];
+  const tokenRe = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(cleaned)) !== null) {
+    if (match.index > lastIndex) {
+      runs.push({ text: cleaned.slice(lastIndex, match.index), bold: false, code: false });
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      runs.push({ text: token.slice(2, -2), bold: true, code: false });
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      runs.push({ text: token.slice(1, -1), bold: false, code: true });
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      runs.push({ text: token.slice(1, -1), bold: false, code: false });
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < cleaned.length) {
+    runs.push({ text: cleaned.slice(lastIndex), bold: false, code: false });
+  }
+  return runs;
+}
+
+function wrapInlineRuns(
+  runs: InlineRun[],
+  regularFont: PDFFont,
+  boldFont: PDFFont,
+  fontSize: number,
+  maxWidth: number
+): InlineRun[][] {
+  const words: InlineRun[] = [];
+  for (const run of runs) {
+    const parts = run.text.split(/(\s+)/);
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        words.push({ text: ' ', bold: false, code: false });
+      } else {
+        words.push({ text: part, bold: run.bold, code: run.code });
+      }
+    }
+  }
+  const lines: InlineRun[][] = [];
+  let current: InlineRun[] = [];
+  let currentWidth = 0;
+
+  const measure = (token: InlineRun) =>
+    (token.bold ? boldFont : regularFont).widthOfTextAtSize(token.text, fontSize);
+
+  for (const word of words) {
+    if (word.text === ' ' && current.length === 0) continue;
+    const w = measure(word);
+    if (current.length > 0 && currentWidth + w > maxWidth) {
+      while (current.length > 0 && current[current.length - 1].text === ' ') current.pop();
+      if (current.length > 0) lines.push(current);
+      current = [];
+      currentWidth = 0;
+      if (word.text === ' ') continue;
+    }
+    if (w > maxWidth && word.text !== ' ') {
+      let chunk = '';
+      for (const ch of word.text) {
+        const nextChunk = chunk + ch;
+        const cw = (word.bold ? boldFont : regularFont).widthOfTextAtSize(nextChunk, fontSize);
+        if (cw > maxWidth && chunk) {
+          lines.push([{ text: chunk, bold: word.bold, code: word.code }]);
+          chunk = ch;
+        } else {
+          chunk = nextChunk;
+        }
+      }
+      if (chunk) {
+        current = [{ text: chunk, bold: word.bold, code: word.code }];
+        currentWidth = (word.bold ? boldFont : regularFont).widthOfTextAtSize(chunk, fontSize);
+      }
+      continue;
+    }
+    current.push(word);
+    currentWidth += w;
+  }
+  while (current.length > 0 && current[current.length - 1].text === ' ') current.pop();
+  if (current.length > 0) lines.push(current);
+  return lines;
+}
+
+async function renderMarkdownReportPdf(
+  pdf: PdfResource,
+  regularBytes: ArrayBuffer,
+  boldBytes: ArrayBuffer
+): Promise<GeneratedPdfBundle> {
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.registerFontkit(fontkit);
+  pdfDoc.setTitle(pdf.fileName);
+  pdfDoc.setAuthor('deskhive-harness — Trợ lý Văn phòng Cục bộ');
+
+  const regularFont = await pdfDoc.embedFont(regularBytes, { subset: true });
+  const boldFont = await pdfDoc.embedFont(boldBytes, { subset: true });
+
+  const inkPrimary = rgb(0.08, 0.13, 0.24); // #14213D
+  const inkBody = rgb(0.15, 0.2, 0.28);
+  const inkMuted = rgb(0.42, 0.48, 0.58);
+  const ruleColor = rgb(0.84, 0.87, 0.92);
+  const codeBg = rgb(0.93, 0.95, 0.98);
+
+  const headerY = A4_HEIGHT - 44;
+  const topY = headerY - 34;
+  const bottomY = 66;
+
+  const pages = [pdfDoc.addPage([A4_WIDTH, A4_HEIGHT])];
+  let page = pages[0];
+  let cursorY = topY;
+
+  const ensureSpace = (needed: number) => {
+    if (cursorY - needed < bottomY) {
+      page = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+      pages.push(page);
+      cursorY = topY;
+    }
+  };
+
+  const drawRichLine = (
+    runs: InlineRun[],
+    startX: number,
+    y: number,
+    fontSize: number,
+    defaultColor = inkBody
+  ) => {
+    let x = startX;
+    for (const run of runs) {
+      const font = run.bold ? boldFont : regularFont;
+      const w = font.widthOfTextAtSize(run.text, fontSize);
+      if (run.code && run.text.trim()) {
+        page.drawRectangle({
+          x: x - 2,
+          y: y - 2.5,
+          width: w + 4,
+          height: fontSize + 4,
+          color: codeBg,
+        });
+      }
+      page.drawText(run.text, {
+        x,
+        y,
+        size: fontSize,
+        font,
+        color: run.bold ? inkPrimary : defaultColor,
+      });
+      x += w;
+    }
+  };
+
+  const rawLines = (pdf.summaryMarkdown || '').replace(/\r\n/g, '\n').split('\n');
+  let paragraphBuf: string[] = [];
+
+  const flushParagraph = () => {
+    if (paragraphBuf.length === 0) return;
+    const text = paragraphBuf.join(' ').trim();
+    paragraphBuf = [];
+    if (!text) return;
+    const wrapped = wrapInlineRuns(parseInlineMarkdown(text), regularFont, boldFont, 10, CONTENT_WIDTH);
+    for (const line of wrapped) {
+      ensureSpace(15.5);
+      drawRichLine(line, MARGIN_X, cursorY, 10, inkBody);
+      cursorY -= 15.5;
+    }
+    cursorY -= 6;
+  };
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushParagraph();
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      ensureSpace(14);
+      page.drawLine({
+        start: { x: MARGIN_X, y: cursorY + 4 },
+        end: { x: A4_WIDTH - MARGIN_X, y: cursorY + 4 },
+        thickness: 0.6,
+        color: ruleColor,
+      });
+      cursorY -= 12;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      const level = headingMatch[1].length;
+      const fontSize = level === 1 ? 14.5 : level === 2 ? 11.5 : 10.5;
+      const leading = level === 1 ? 20 : level === 2 ? 17 : 15.5;
+      const topGap = cursorY < topY - 4 ? (level === 1 ? 10 : 8) : 0;
+      const wrapped = wrapText(headingMatch[2].replace(/\*\*/g, ''), boldFont, fontSize, CONTENT_WIDTH);
+      // Keep heading together with at least 2 lines of following content (orphan protection)
+      ensureSpace(topGap + wrapped.length * leading + 34);
+      cursorY -= topGap;
+      for (const hLine of wrapped) {
+        page.drawText(hLine, {
+          x: MARGIN_X,
+          y: cursorY,
+          size: fontSize,
+          font: boldFont,
+          color: inkPrimary,
+        });
+        cursorY -= leading;
+      }
+      if (level === 1) {
+        page.drawLine({
+          start: { x: MARGIN_X, y: cursorY + 6 },
+          end: { x: A4_WIDTH - MARGIN_X, y: cursorY + 6 },
+          thickness: 0.85,
+          color: ruleColor,
+        });
+        cursorY -= 6;
+      } else {
+        cursorY -= 3;
+      }
+      continue;
+    }
+
+    const bulletMatch = rawLine.match(/^(\s*)(?:[-*+]|(\d+)\.)\s+(.+)$/);
+    if (bulletMatch) {
+      flushParagraph();
+      const indentLevel = Math.min(2, Math.floor((bulletMatch[1]?.length || 0) / 2));
+      const marker = bulletMatch[2] ? `${bulletMatch[2]}.` : '•';
+      const itemIndent = MARGIN_X + indentLevel * 14;
+      const markerWidth = bulletMatch[2] ? boldFont.widthOfTextAtSize(marker, 9.5) + 6 : 12;
+      const textX = itemIndent + markerWidth;
+      const maxW = A4_WIDTH - MARGIN_X - textX;
+      const wrapped = wrapInlineRuns(parseInlineMarkdown(bulletMatch[3]), regularFont, boldFont, 9.8, maxW);
+      wrapped.forEach((line, idx) => {
+        ensureSpace(15);
+        if (idx === 0) {
+          page.drawText(marker, {
+            x: itemIndent,
+            y: cursorY,
+            size: 9.8,
+            font: boldFont,
+            color: inkPrimary,
+          });
+        }
+        drawRichLine(line, textX, cursorY, 9.8, inkBody);
+        cursorY -= 15;
+      });
+      cursorY -= 3.5;
+      continue;
+    }
+
+    paragraphBuf.push(trimmed);
+  }
+  flushParagraph();
+
+  // Stamp running headers and footers with exact final page count
+  const totalPages = pages.length;
+  const headerTitle = pdf.pages?.[0]?.headerTitle || pdf.fileName;
+  const headerText = wrapText(headerTitle, boldFont, 8.5, CONTENT_WIDTH - 74)[0] ?? pdf.fileName;
+  pages.forEach((pg, index) => {
+    const pageNumber = index + 1;
+    pg.drawText(headerText, {
+      x: MARGIN_X,
+      y: headerY,
+      size: 8.5,
+      font: boldFont,
+      color: inkMuted,
+    });
+    const pageBadge = `Trang ${pageNumber}/${totalPages}`;
+    const badgeWidth = boldFont.widthOfTextAtSize(pageBadge, 8.5);
+    pg.drawText(pageBadge, {
+      x: A4_WIDTH - MARGIN_X - badgeWidth,
+      y: headerY,
+      size: 8.5,
+      font: boldFont,
+      color: inkPrimary,
+    });
+    pg.drawLine({
+      start: { x: MARGIN_X, y: headerY - 10 },
+      end: { x: A4_WIDTH - MARGIN_X, y: headerY - 10 },
+      thickness: 0.75,
+      color: ruleColor,
+    });
+
+    const footerY = 36;
+    pg.drawLine({
+      start: { x: MARGIN_X, y: footerY + 14 },
+      end: { x: A4_WIDTH - MARGIN_X, y: footerY + 14 },
+      thickness: 0.6,
+      color: ruleColor,
+    });
+    pg.drawText('Tài liệu dự án nội bộ — deskhive-harness', {
+      x: MARGIN_X,
+      y: footerY,
+      size: 8,
+      font: regularFont,
+      color: inkMuted,
+    });
+    const footerRight = `${pdf.documentCode ?? 'DOC-LOCAL'} · Trang ${pageNumber} / ${totalPages}`;
+    const footerRightW = regularFont.widthOfTextAtSize(footerRight, 8);
+    pg.drawText(footerRight, {
+      x: A4_WIDTH - MARGIN_X - footerRightW,
+      y: footerY,
+      size: 8,
+      font: regularFont,
+      color: inkMuted,
+    });
+  });
+
+  const bytes = await pdfDoc.save();
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  return { url, sectionRects: {} };
+}
+
 /**
  * Generates a real multi-page Vietnamese PDF binary Blob URL for mock PDF resources
  * using pdf-lib + @pdf-lib/fontkit so @extend/pdf-viewer (EmbedPDF / PDFium) renders
@@ -105,12 +428,18 @@ export function getOrBuildPdfBundle(pdf: PdfResource): Promise<GeneratedPdfBundl
     return Promise.resolve({ url: pdf.fileUrl, sectionRects: {} });
   }
 
-  const cacheKey = `${pdf.id}:${pdf.pageCount}:${JSON.stringify(pdf.pages || [])}`;
+  const isMarkdownReport = pdf.id.startsWith('__mail-overview-report__') && Boolean(pdf.summaryMarkdown);
+  const cacheKey = isMarkdownReport
+    ? `${pdf.id}:md:${pdf.summaryMarkdown}`
+    : `${pdf.id}:${pdf.pageCount}:${JSON.stringify(pdf.pages || [])}`;
   const cached = generatedPdfCache.get(cacheKey);
   if (cached) return cached;
 
   const task = (async (): Promise<GeneratedPdfBundle> => {
     const [{ regular, bold }] = await Promise.all([loadUnicodeFonts()]);
+    if (isMarkdownReport) {
+      return renderMarkdownReportPdf(pdf, regular, bold);
+    }
     const pdfDoc = await PDFDocument.create();
     pdfDoc.registerFontkit(fontkit);
     pdfDoc.setTitle(pdf.fileName);

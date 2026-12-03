@@ -114,6 +114,18 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
   const pdfViewer = useWorkspaceStore((s) => s.pdfViewer);
 
   const [inputValue, setInputValue] = useState('');
+  const updatingDailyOverviewProjectIds = useWorkspaceStore((s) => s.updatingDailyOverviewProjectIds);
+  const regeneratingSolutionsResourceId = useWorkspaceStore((s) => s.regeneratingSolutionsResourceId);
+  const uploadingPdfProjectId = useWorkspaceStore((s) => s.uploadingPdfProjectId);
+  const syncingMailProjectIds = useWorkspaceStore((s) => s.syncingMailProjectIds);
+  const isDailyReportUpdating = Boolean(
+    updatingDailyOverviewProjectIds.includes(project.id) ||
+      project.dailyOverview?.is_updating ||
+      uploadingPdfProjectId === project.id ||
+      syncingMailProjectIds.includes(project.id) ||
+      (regeneratingSolutionsResourceId &&
+        project.resources.some((r) => r.id === regeneratingSolutionsResourceId))
+  );
   const [attachments, setAttachments] = useState<ComposerChoice[]>([]);
   const [composerTrigger, setComposerTrigger] = useState<ReturnType<typeof getComposerTrigger>>(null);
   const [activeChoice, setActiveChoice] = useState(0);
@@ -418,34 +430,66 @@ export function ChatPanel({ project, onMeasureMinWidth }: ChatPanelProps) {
             </h2>
 
             {/* Daily project memory, always included by the server */}
-            <div className="mt-5 w-full rounded-[12px] bg-[var(--surface-card)] text-left overflow-hidden flex flex-col">
+            <div
+              aria-busy={isDailyReportUpdating}
+              className="mt-5 w-full rounded-[12px] bg-[var(--surface-card)] text-left overflow-hidden flex flex-col"
+            >
               <div className="px-4 py-3.5 max-h-[248px] scroll-area">
-                <div className="markdown-content markdown-compact max-w-none">
-                  <SafeMarkdown secrets={projectSecrets}>
-                    {mailOverviewReport.miniMarkdown}
-                  </SafeMarkdown>
-                </div>
+                {isDailyReportUpdating ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-label="Đang cập nhật báo cáo tổng quan trong ngày"
+                    className="min-h-[168px] flex flex-col gap-3 py-1"
+                  >
+                    <span className="sr-only">Đang cập nhật báo cáo tổng quan trong ngày…</span>
+                    <div aria-hidden="true" className="flex flex-col gap-2">
+                      <span className="skeleton-block h-5 w-3/5 rounded-[6px]" />
+                      <span className="skeleton-block h-3.5 w-4/5 rounded-[6px]" />
+                    </div>
+                    <div aria-hidden="true" className="flex flex-col gap-2 pt-1">
+                      <span className="skeleton-block h-4 w-2/5 rounded-[6px]" />
+                      <span className="skeleton-block h-3.5 w-11/12 rounded-[6px]" />
+                      <span className="skeleton-block h-3.5 w-5/6 rounded-[6px]" />
+                      <span className="skeleton-block h-3.5 w-3/4 rounded-[6px]" />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="markdown-content markdown-compact max-w-none">
+                    <SafeMarkdown secrets={projectSecrets}>
+                      {mailOverviewReport.miniMarkdown}
+                    </SafeMarkdown>
+                  </div>
+                )}
               </div>
 
               <div className="h-px w-full bg-[var(--divider)] shrink-0" />
 
               <div className="px-4 py-2.5 bg-[var(--surface-recessed)]/50 flex items-center justify-between gap-3">
                 <span className="text-[12px] leading-[16px] text-[var(--text-muted)] tabular-nums truncate">
-                  {project.dailyOverview
-                    ? `${project.dailyOverview.email_count} email trong ngày · Luôn dùng khi chat`
-                    : 'Báo cáo email trong ngày'}
+                  {isDailyReportUpdating
+                    ? 'Đang cập nhật báo cáo tổng quan trong ngày…'
+                    : project.dailyOverview
+                      ? `${project.dailyOverview.email_count} email trong ngày · Luôn dùng khi chat`
+                      : 'Báo cáo email trong ngày'}
                 </span>
                 <button
                   type="button"
+                  disabled={isDailyReportUpdating}
+                  aria-disabled={isDailyReportUpdating}
                   onClick={() => openMailOverviewReportPdf(project.id)}
-                  className={`h-8 px-3 rounded-[8px] text-[13px] leading-[18px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`h-8 px-3 rounded-[8px] text-[13px] leading-[18px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                     isMailReportOpen
                       ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] hover:bg-[var(--primary-btn-hover)]'
                       : 'bg-[var(--surface-control)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-[var(--primary-500)]'
                   }`}
                 >
-                  <IconFileTypePdf size={15} stroke={1.75} />
-                  <span>Xem chi tiết</span>
+                  {isDailyReportUpdating ? (
+                    <IconLoader2 size={15} stroke={1.9} className="animate-spin shrink-0" />
+                  ) : (
+                    <IconFileTypePdf size={15} stroke={1.75} className="shrink-0" />
+                  )}
+                  <span>{isDailyReportUpdating ? 'Đang cập nhật...' : 'Xem chi tiết'}</span>
                 </button>
               </div>
             </div>

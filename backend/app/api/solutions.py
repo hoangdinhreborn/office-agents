@@ -1,14 +1,15 @@
 import math
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.services.projects import owned_query, project_scope
 from app.agents.solution_agent import solution_agent
 from app.database.database import get_db
-from app.database.models import SolutionRecord
+from app.database.models import DocumentRecord, EmailProcessedRecord, SolutionRecord
 from app.schemas.solution import RefineSolutionsRequest, ResourceSolutionsResponse
+from app.services.daily_overview import trigger_daily_overview_update
 from app.services.solution_workflow import refine_resource_solutions
 from app.services.secret_box import ProjectRedactor
 
@@ -21,6 +22,24 @@ def refine_solutions_endpoint(
     project_id: str = Depends(project_scope), db: Session = Depends(get_db),
 ):
     return refine_resource_solutions(db, project_id, resource_id, req)
+
+
+@router.delete("/resources/{resource_id}", status_code=204)
+def delete_resource_solutions(
+    resource_id: str,
+    project_id: str = Depends(project_scope), db: Session = Depends(get_db),
+):
+    record = owned_query(db, EmailProcessedRecord, project_id).filter_by(id=resource_id).first()
+    if record is None:
+        record = owned_query(db, DocumentRecord, project_id).filter_by(id=resource_id).first()
+    if record is None:
+        raise HTTPException(404, "Không tìm thấy tài nguyên trong dự án.")
+    record.solution_options_json = "[]"
+    record.selected_solution_id = None
+    if isinstance(record, EmailProcessedRecord):
+        record.solution_generated = False
+    db.commit()
+    return Response(status_code=204)
 
 
 class ProposeSolutionRequest(BaseModel):
@@ -53,6 +72,7 @@ def propose_solution_endpoint(
     )
     db.add(rec)
     db.commit()
+    trigger_daily_overview_update(project_id, f"Đề xuất giải pháp: {problem[:80]}")
 
     return {
         "problem_statement": sol_res.problem_statement,
