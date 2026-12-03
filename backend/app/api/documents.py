@@ -10,6 +10,7 @@ from app.config import resolve_path, settings
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.services.daily_overview import trigger_daily_overview_update
 from app.services.document_processing import chunks_for_source, process_pdf_context, summarize_redacted
 from app.services.secret_box import ProjectRedactor, scan_text_for_secrets
 from app.database.database import get_db
@@ -109,6 +110,7 @@ async def summarize_pdf_endpoint(
         doc_rec.processing_warning = ((doc_rec.processing_warning or "") + " Chưa trích xuất được nháp lịch; có thể thử lại ở tab Đặt lịch.").strip()
         db.commit()
 
+    trigger_daily_overview_update(project_id, f"Tải lên PDF: {doc_rec.filename}")
     return DocumentResponse(
         id=doc_rec.id,
         is_ocr=processed.pdf.ocr_used,
@@ -159,6 +161,7 @@ def summarize_text_endpoint(
         db.rollback()
         raise
 
+    trigger_daily_overview_update(project_id, f"Tải lên PDF: {doc_rec.filename}")
     return DocumentResponse(
         id=doc_rec.id,
         is_map_reduce=summary_res.is_map_reduce,

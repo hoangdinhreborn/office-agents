@@ -4,6 +4,7 @@ import {
   IconArchive,
   IconArchiveFilled,
   IconFileTypePdf,
+  IconLoader2,
   IconNotes,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -151,7 +152,23 @@ export function ProjectDetailPage() {
     resizeRightPane(isPdfWide ? minRightWidth : expandedPdfWidth);
   }, [isPdfWide, minRightWidth, resizeRightPane]);
 
-  const [draftsOpen, setDraftsOpen] = useState(false);
+  const draftsDialogTarget = useWorkspaceStore((s) => s.draftsDialogTarget);
+  const openDraftsDialog = useWorkspaceStore((s) => s.openDraftsDialog);
+  const closeDraftsDialog = useWorkspaceStore((s) => s.closeDraftsDialog);
+  const updatingDailyOverviewProjectIds = useWorkspaceStore((s) => s.updatingDailyOverviewProjectIds);
+  const regeneratingSolutionsResourceId = useWorkspaceStore((s) => s.regeneratingSolutionsResourceId);
+  const uploadingPdfProjectId = useWorkspaceStore((s) => s.uploadingPdfProjectId);
+  const syncingMailProjectIds = useWorkspaceStore((s) => s.syncingMailProjectIds);
+  const draftsOpen = Boolean(project && draftsDialogTarget?.projectId === project.id);
+  const isDailyReportUpdating = Boolean(
+    project &&
+      (updatingDailyOverviewProjectIds.includes(project.id) ||
+        project.dailyOverview?.is_updating ||
+        uploadingPdfProjectId === project.id ||
+        syncingMailProjectIds.includes(project.id) ||
+        (regeneratingSolutionsResourceId &&
+          project.resources.some((r) => r.id === regeneratingSolutionsResourceId)))
+  );
   const [configOpen, setConfigOpen] = useState(false);
 
   const pendingDraftCount = useMemo(
@@ -160,9 +177,9 @@ export function ProjectDetailPage() {
   );
 
   useEffect(() => {
-    setDraftsOpen(false);
+    closeDraftsDialog();
     setConfigOpen(false);
-  }, [activeProjectId]);
+  }, [activeProjectId, closeDraftsDialog]);
   if (!project) {
     return (
       <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center bg-[var(--bg)]">
@@ -200,8 +217,10 @@ export function ProjectDetailPage() {
           {/* Icon-only PDF overview report toggle button (mutually exclusive with Tài nguyên) */}
           <button
             type="button"
-            aria-label="Xem báo cáo PDF tổng quan trong ngày"
-            title="Báo cáo tổng quan trong ngày (PDF)"
+            disabled={isDailyReportUpdating}
+            aria-disabled={isDailyReportUpdating}
+            aria-label={isDailyReportUpdating ? 'Đang cập nhật báo cáo PDF tổng quan trong ngày' : 'Xem báo cáo PDF tổng quan trong ngày'}
+            title={isDailyReportUpdating ? 'Đang cập nhật báo cáo tổng quan trong ngày…' : 'Báo cáo tổng quan trong ngày (PDF)'}
             aria-pressed={isMailReportOpen}
             onClick={() => {
               if (isMailReportOpen) {
@@ -210,13 +229,17 @@ export function ProjectDetailPage() {
                 openMailOverviewReportPdf(project.id);
               }
             }}
-            className={`w-10 h-10 rounded-[var(--ds-radius-sm)] flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+            className={`w-10 h-10 p-0 rounded-[var(--ds-radius-sm)] flex items-center justify-center transition-colors shrink-0 disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer ${
               isMailReportOpen
                 ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] hover:bg-[var(--primary-btn-hover)]'
                 : 'bg-[var(--surface-card)] text-[var(--text-body)] hover:bg-[var(--surface-card-hover)] hover:text-[var(--text)]'
             }`}
           >
-            <IconFileTypePdf size={19} stroke={1.75} />
+            {isDailyReportUpdating ? (
+              <IconLoader2 size={18} stroke={1.75} className="animate-spin text-[var(--accent-ink)] shrink-0" />
+            ) : (
+              <IconFileTypePdf size={19} stroke={1.75} className="shrink-0" />
+            )}
           </button>
 
           {/* Bản nháp button (between PDF and Tài nguyên) */}
@@ -224,7 +247,7 @@ export function ProjectDetailPage() {
             type="button"
             aria-label="Mở danh sách bản nháp đề xuất và lịch chưa chốt"
             aria-expanded={draftsOpen}
-            onClick={() => setDraftsOpen(true)}
+            onClick={() => openDraftsDialog(project.id)}
             className={`h-10 px-4 rounded-[var(--ds-radius-sm)] text-[14px] leading-[20px] font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               draftsOpen
                 ? 'bg-[var(--primary-btn-bg)] text-[var(--primary-btn-fg)] hover:bg-[var(--primary-btn-hover)]'
@@ -383,8 +406,11 @@ export function ProjectDetailPage() {
       {/* Project Drafts Dialog (proposed email/solution drafts & unapproved calendar drafts) */}
       <ProjectDraftsDialog
         open={draftsOpen}
-        onClose={() => setDraftsOpen(false)}
+        onClose={closeDraftsDialog}
         project={project}
+        initialResourceId={draftsDialogTarget?.resourceId}
+        initialSolutionId={draftsDialogTarget?.solutionId}
+        initialTab={draftsDialogTarget?.tab}
       />
 
       {configOpen && <ProjectConfigDialog key={project.id} project={project} onClose={() => setConfigOpen(false)} />}

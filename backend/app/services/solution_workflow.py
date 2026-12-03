@@ -14,6 +14,7 @@ from app.rag.chunker import estimate_tokens
 from app.schemas.llm import token_count
 from app.schemas.solution import GeneratedSolutions, RefineSolutionsRequest
 from app.services.email_analysis import bounded_source_context
+from app.services.daily_overview import trigger_daily_overview_update
 from app.services.email_ingest import saved_email_context
 from app.services.llm_settings import LLMError, resolve_model
 from app.services.projects import owned_query, require_project
@@ -102,5 +103,6 @@ def refine_resource_solutions(db: Session, project_id: str, resource_id: str, re
     except Exception:
         db.rollback()
         raise
+    trigger_daily_overview_update(project_id, "Cập nhật phương án đề xuất giải pháp")
     return {"resource_id": resource_id, "solution_options": options, "constraint_history": history,
             "solution_revision": req.revision + 1}
