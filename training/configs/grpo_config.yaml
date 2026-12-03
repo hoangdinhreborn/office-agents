@@ -1,15 +1,19 @@
-# GRPO (Group Relative Policy Optimization) Training Configuration
-# Sized for training DeepSeek-R1 / Qwen reasoning models with local data
+# Default GRPO configuration (mirrors grpo_local_6gb.yaml for single-machine setup).
+# For >=16GB VRAM Cloud GPUs (Colab/Kaggle), pass --config training/configs/grpo_cloud_8b.yaml
+profile: "local-6gb"
+method: "grpo"
 
 model:
-  base_model_name: "deepseek-ai/DeepSeek-R1-Distill-Qwen-8B"
-  # Alternative lightweight: "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
-  torch_dtype: "bfloat16"
+  base_model_name: "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
+  torch_dtype: "float16"
   use_4bit: true
+  bnb_4bit_quant_type: "nf4"
+  bnb_4bit_use_double_quant: true
+  gradient_checkpointing: true
 
 lora:
-  r: 16
-  lora_alpha: 32
+  r: 8
+  lora_alpha: 16
   lora_dropout: 0.05
   target_modules:
     - "q_proj"
@@ -21,22 +25,28 @@ lora:
     - "down_proj"
 
 grpo:
-  num_generations: 4        # Number of rollout samples evaluated per prompt
-  max_prompt_length: 1024
-  max_completion_length: 2048
+  num_generations: 2
+  max_prompt_length: 512
+  max_completion_length: 512
   temperature: 0.7
   learning_rate: 5.0e-6
   weight_decay: 0.01
   warmup_ratio: 0.1
   lr_scheduler_type: "cosine"
-  beta: 0.04               # KL penalty coefficient
+  beta: 0.04
+  optim: "paged_adamw_8bit"
   per_device_train_batch_size: 1
   gradient_accumulation_steps: 4
-  num_train_epochs: 3
-  logging_steps: 5
+  num_train_epochs: 2
+  logging_steps: 1
   save_strategy: "epoch"
-  output_dir: "./training/outputs/grpo_deepseek_r1"
+  seed: 42
+  output_dir: "./training/outputs/grpo_local_1_5b"
 
 datasets:
-  calendar_dataset: "./training/datasets/calendar_rl_dataset.jsonl"
-  solution_dataset: "./training/datasets/solution_rl_dataset.jsonl"
+  train_files:
+    - "./training/datasets/calendar_rl_dataset.jsonl"
+    - "./training/datasets/solution_rl_dataset.jsonl"
+    - "./training/datasets/summary_rl_dataset.jsonl"
+    - "./training/datasets/email_draft_rl_dataset.jsonl"
+  eval_file: "./training/datasets/eval_heldout.jsonl"

@@ -72,7 +72,7 @@ local-ai-assistant/
 ## 2. Kiến Trúc Kỹ Thuật & Luồng Xử Lý (Core Architecture)
 
 ### 2.1. Bản chất mô hình 01 Local LLM duy nhất
-- Thay vì chạy song song 4-5 mô hình LLM riêng lẻ gây tràn VRAM, hệ thống dùng **01 mô hình LLM suy luận học tăng cường (DeepSeek-R1-Distill-Qwen-8B)** chạy qua Ollama.
+- Thay vì chạy song song 4-5 mô hình LLM riêng lẻ gây tràn VRAM, hệ thống dùng **một mô hình local được chọn trong cấu hình** chạy qua Ollama.
 - LLM được đóng các vai trò khác nhau thông qua cơ chế **Dynamic Persona Injection** và **Multi-Step Tool Orchestration**:
   1. `SYSTEM_ORCHESTRATOR_PROMPT` -> Phân loại Intent và điều hướng luồng.
   2. `SYSTEM_SUMMARY_PROMPT` -> Đóng vai trò chuyên gia tóm tắt văn bản điều hành.
@@ -140,43 +140,7 @@ Hàm `parse_thinking_and_content()` trong `backend/app/llm/ollama.py` bóc tách
 
 ## 4. Huấn Luyện Học Tăng Cường Thêm Cho LLM (RL Post-Training Pipeline)
 
-Khi doanh nghiệp có thêm dữ liệu (ví dụ: các mẫu biên bản họp nội bộ, mẫu email khách hàng đặc thù), lập trình viên có thể huấn luyện tăng cường mô hình bằng thuật toán **GRPO (Group Relative Policy Optimization)**.
-
-### 4.1. Chuẩn bị tập dữ liệu (`training/datasets/*.jsonl`)
-Mỗi dòng là một bản ghi JSON có trường `prompt` và các nhãn đánh giá tương ứng:
-```json
-{
-  "prompt": "Thời điểm hiện tại: 2026-10-05 08:30:00. Trích xuất lịch: 'Họp xử lý sự cố lúc 14h chiều nay, nhắc trước 30 phút.'",
-  "target_start_time": "2026-10-05T14:00:00",
-  "target_reminder_minutes": 30
-}
-```
-
-### 4.2. Xây dựng hàm Reward (`training/scripts/reward_functions.py`)
-Trong GRPO, mô hình sinh ra một nhóm câu trả lời ($G$ rollouts), các hàm reward sẽ chấm điểm:
-1. `format_reward_func`: Thưởng điểm khi mô hình sinh đúng khối suy luận `<think>` và khối JSON hợp lệ.
-2. `calendar_accuracy_reward_func`: So khớp ngày giờ và số phút nhắc hẹn với ground-truth.
-3. `solution_quality_reward_func`: Chấm điểm mức độ bao phủ 4 giai đoạn giải pháp (Nguyên nhân, Ngắn hạn, Trung hạn, Dài hạn, Kế hoạch).
-
-### 4.3. Chạy lệnh huấn luyện
-```bash
-# Kiểm thử nhanh logic reward
-python training/scripts/train_rl_grpo.py --test_rewards
-
-# Chạy huấn luyện GRPO với TRL và LoRA trên GPU
-python training/scripts/train_rl_grpo.py --base_model "deepseek-ai/DeepSeek-R1-Distill-Qwen-8B" --epochs 3
-```
-
-### 4.4. Đóng gói và cập nhật ngược lại Ollama
-1. Chạy script tạo Modelfile:
-   ```bash
-   python training/scripts/export_to_ollama.py
-   ```
-2. Đăng ký mô hình mới vào Ollama:
-   ```bash
-   ollama create deepseek-r1-custom -f Modelfile
-   ```
-3. Cập nhật biến môi trường `OLLAMA_MODEL=deepseek-r1-custom` trong file `.env`.
+Xem [hướng dẫn bàn giao GRPO/DPO](../training/README.md) để chạy thử trên Colab, đánh giá trước/sau và xuất GGUF cho Ollama.
 
 ---
 
