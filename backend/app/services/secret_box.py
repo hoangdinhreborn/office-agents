@@ -258,6 +258,27 @@ def upsert_extracted_secrets(db: Session, project_id: str, extracted: Iterable[E
     return added
 
 
+MAIL_SECRET_BLOCK_ERROR = "Lỗi thực thi, nội dung mail chứa dữ liệu nhạy cảm"
+
+
+def contains_project_secret(db: Session, project_id: str | None, *texts: str | None) -> bool:
+    """Return True if any text contains a [[SEC:...]] token or a secret stored in the project's Secret Box."""
+    combined = "\n".join(text for text in texts if text)
+    if not combined:
+        return False
+    if SECRET_TOKEN_PATTERN.search(combined):
+        return True
+    if not project_id:
+        return False
+    redactor = ProjectRedactor(db, project_id)
+    return any(pattern.search(combined) for pattern, _ in redactor.patterns)
+
+
+def assert_outgoing_mail_safe(db: Session, project_id: str | None, *texts: str | None) -> None:
+    if contains_project_secret(db, project_id, *texts):
+        raise HTTPException(422, MAIL_SECRET_BLOCK_ERROR)
+
+
 class ProjectRedactor:
     def __init__(self, db: Session, project_id: str | None):
         self.rows = _records(db, project_id) if project_id else []

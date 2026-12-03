@@ -26,6 +26,7 @@ from app.services.projects import require_project
 from app.services.pdf_generator import pdf_generator
 from app.services.email_ingest import email_payload, retry_email_analysis, route_project_email, stored_email_pdfs
 from app.services.email_analysis import Urgency
+from app.services.secret_box import MAIL_SECRET_BLOCK_ERROR, SECRET_TOKEN_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,8 @@ def send_email_endpoint(req: SendEmailRequest) -> Dict[str, Any]:
     Gửi email qua Gmail API. Không bao giờ mở trình duyệt: cần đăng nhập trước bằng smoke script.
     """
     _require_gmail_auth()
+    if SECRET_TOKEN_PATTERN.search(f"{req.subject}\n{req.body}"):
+        raise HTTPException(422, MAIL_SECRET_BLOCK_ERROR)
     # Validate input first so bad requests map to 400, not upstream errors.
     try:
         gmail_service.build_message(req.to, req.subject, req.body, cc=req.cc, bcc=req.bcc, is_html=req.is_html)

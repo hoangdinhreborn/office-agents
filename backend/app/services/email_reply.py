@@ -29,7 +29,18 @@ from app.rag.chunker import chunk_with_sources, estimate_tokens
 from app.services.email_ingest import saved_email_context
 from app.services.llm_settings import LLMError, resolve_model
 from app.services.projects import owned_query, require_project
-from app.services.secret_box import ProjectRedactor, with_secret_guidance
+from app.services.daily_overview import trigger_daily_overview_update
+from app.services.secret_box import ProjectRedactor, assert_outgoing_mail_safe, with_secret_guidance
+
+NO_REPLY_ADDRESS_RE = re.compile(
+    r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|newsletter|notifications?|automated)@",
+    re.IGNORECASE,
+)
+
+
+def _assert_recipients_replyable(recipients: list[str]) -> None:
+    if any(NO_REPLY_ADDRESS_RE.search(addr.strip()) for addr in recipients if addr):
+        raise HTTPException(422, "Không thể gửi email tới địa chỉ tự động (no-reply / bản tin tiếp thị).")
 
 
 def source_record(db, project_id, resource_id):
@@ -169,6 +180,7 @@ def create_reply_draft(db: Session, project_id: str, req: ReplyDraftRequest):
     lines = [f"- {link.label}: {link.url}" for link in req.links] + [f"- [Tệp đính kèm] {name}" for name in req.attachment_names]
     block = "\n\nTài liệu & liên kết đính kèm:\n" + "\n".join(lines) if lines else ""
     signature = ("\n\n" + ("Trân trọng,\n" if external else "") + "\n".join(signature_rows)) if signature_rows else ""
+    trigger_daily_overview_update(project_id, f"Soạn nháp email: {subject or draft.subject}")
     return {"subject": redact(subject or draft.subject), "body": redact(body + block + signature), "should_reply": True, "note": None}
 
 
@@ -330,6 +342,8 @@ def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: lis
         raise HTTPException(413, "Tối đa 20 tệp, tổng dung lượng không quá 18 MiB.")
     if not req.to:
         raise HTTPException(422, "Cần ít nhất một người nhận To.")
+    _assert_recipients_replyable([*req.to, *req.cc])
+    assert_outgoing_mail_safe(db, project_id, req.subject, req.body, req.body_html)
     if any(link.url not in req.body for link in req.links):
         raise HTTPException(422, "Có liên kết đã chọn nhưng chưa có trong nội dung thư. Gắn lại liên kết hoặc gỡ khỏi danh sách trước khi gửi.")
     payload = req.model_dump(mode="json", exclude={"request_id", "approved", "resource_ids", "resource_id", "solution_id"})
@@ -355,7 +369,9 @@ def send_reply(db: Session, project_id: str, req: ReplySendRequest, uploads: lis
                            rfc_message_id=rfc_id, status="sending")
     db.add(record)
     db.commit()
-    return dispatch_prepared(db, record, message, thread_id)
+    result = dispatch_prepared(db, record, message, thread_id)
+    trigger_daily_overview_update(project_id, f"Gửi email phản hồi: {req.subject}")
+    return result
 
 
 def dispatch_prepared(db, record, message, thread_id):
@@ -402,6 +418,8 @@ def send_chat_email(db: Session, project_id: str, message_id: str, req: ChatEmai
         return chat_email_view(db, message_id, project_id, draft)
 
     req = req.model_copy(update={"body_html": reviewed_html(req.body_html)})
+    _assert_recipients_replyable(req.to)
+    assert_outgoing_mail_safe(db, project_id, req.subject, req.body, req.body_html)
     uploads = uploads or []
     payload = json.dumps({
         **req.model_dump(exclude={"all_project_members"}),
@@ -429,6 +447,7 @@ def send_chat_email(db: Session, project_id: str, message_id: str, req: ChatEmai
             raise
         return chat_email_view(db, message_id, project_id, draft)
     dispatch_prepared(db, record, message, thread_id)
+    trigger_daily_overview_update(project_id, f"Gửi email từ hội thoại: {req.subject}")
     return chat_email_view(db, message_id, project_id, draft)
 
 
