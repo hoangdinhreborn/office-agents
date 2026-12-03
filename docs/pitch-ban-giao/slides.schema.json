@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bộ pitch bàn giao",
+  "type": "array",
+  "minItems": 10,
+  "maxItems": 10,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "title": {
+        "$ref": "#/$defs/text"
+      },
+      "content": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/content"
+        },
+        "minItems": 1
+      },
+      "layout": {
+        "type": "string"
+      },
+      "header": {
+        "type": "string"
+      },
+      "footer": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "title",
+      "content",
+      "layout",
+      "header",
+      "footer"
+    ]
+  },
+  "$defs": {
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "font": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[1-9][0-9]*(\\.[0-9]+)?pt$"
+        }
+      },
+      "required": [
+        "name",
+        "font",
+        "size"
+      ]
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "font": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[1-9][0-9]*(\\.[0-9]+)?pt$"
+        },
+        "sub-content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "font",
+        "size",
+        "sub-content"
+      ]
+    }
+  }
+}
