@@ -1,0 +1,302 @@
+[
+  {
+    "title": {
+      "name": "Cuộc hẹn bàn giao",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Một thư đổi giờ",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Một phụ lục giao hàng",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Một lịch chờ duyệt",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "OVERVIEW | Bì thư lớn bên phải. Tên sản phẩm nằm trên tiêu đề. Ba cụm danh từ mở tình huống. NT1. Mỗi slide truyền đạt một ý chính. NT6. Dùng kích thước, màu và vị trí để tạo thứ bậc thị giác. NT11. Kể chuyện có mở đầu, diễn biến và kết thúc. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ.",
+    "header": "deskhive-harness",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Ba việc hôm nay",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Ca bàn giao",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Thử một thư",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Đo hiệu quả",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "TABLE OF CONTENT | Ba chặng cùng một trục ngang, đọc từ trái sang phải. Trên màn hẹp các chặng xếp dọc. NT2. Chừa lề và khoảng trống rộng để các nhóm nội dung tách biệt. NT8. Thay đổi bố cục giữa trang thiên về hình, chữ và đồ họa. NT14. Giới hạn danh sách ở ba đến năm ý hoặc tối đa ba hình. NT25. Căn các đối tượng theo những đường gióng nhất quán.",
+    "header": "Lộ trình",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Giá của một lần nhầm",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Xe đến theo giờ cũ",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Kho chưa nhận hàng",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Lan phải điều xe lại",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Hình đồng hồ bên phải. Ba dòng bên trái đi từ lúc xe đến sớm tới lúc Lan phải điều xe lại. NT1. Mỗi slide truyền đạt một ý chính. NT9. Giữ các từ khóa cần thiết và bỏ chi tiết thừa. NT10. Dùng cụm từ trên màn chiếu, dành câu đầy đủ cho lời nói. NT11. Kể chuyện có mở đầu, diễn biến và kết thúc.",
+    "header": "Tình huống minh họa",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Lá thư cần mở trước",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Dự án bàn giao",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Ưu tiên khẩn trước",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Thư xin đổi giờ",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Ba dòng như phiếu phân loại thư. Hình khay thư có một phong bì được đánh dấu. NT6. Dùng kích thước, màu và vị trí để tạo thứ bậc thị giác. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ. NT20. Mỗi màu có mục đích, kèm nhãn, hình hoặc họa tiết để người khó phân biệt màu vẫn đọc được. NT25. Căn các đối tượng theo những đường gióng nhất quán.",
+    "header": "Hộp thư dự án",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Khung giờ kho nhận hàng",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Trang 2",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Kho A",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "14–16 giờ",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Tiêu đề bên trái, ba dòng trích từ phụ lục trên hình tờ giấy bên phải. Khung giờ có gạch chân và cùng lề với số trang. NT1. Mỗi slide truyền đạt một ý chính. NT6. Dùng kích thước, màu và vị trí để tạo thứ bậc thị giác. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ. NT20. Mỗi màu có mục đích, kèm nhãn, hình hoặc họa tiết để người khó phân biệt màu vẫn đọc được.",
+    "header": "Phụ lục giao hàng",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Lời hẹn vừa sức kho",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Một người trực kho",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Phương án 15 giờ",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Nháp thư xác nhận",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Tờ thư có nét viết ở bên trái. Ba dòng bên phải đi từ điều kiện đến phương án và thư nháp. NT9. Giữ các từ khóa cần thiết và bỏ chi tiết thừa. NT11. Kể chuyện có mở đầu, diễn biến và kết thúc. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ. NT27. Giữ nhất quán phong cách hình ảnh xuyên suốt bài.",
+    "header": "Thư trả lời khách",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Cuộc hẹn chờ duyệt",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "15 giờ nhận hàng",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Kiểm tra trùng lịch",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Duyệt và tạo lịch",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Lịch giấy với dấu kiểm nằm bên phải. Ba dòng bên trái đi từ nội dung hẹn tới thao tác duyệt. NT1. Mỗi slide truyền đạt một ý chính. NT10. Dùng cụm từ trên màn chiếu, dành câu đầy đủ cho lời nói. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ. NT25. Căn các đối tượng theo những đường gióng nhất quán.",
+    "header": "Lịch của chị Lan",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Công xử lý mỗi tuần",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Cách cũ · 12 phút/thư",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Dùng thử · 8 phút/thư",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Bớt 40 phút mỗi tuần",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "BUSINESS | Hai thanh ngang cùng gốc, dài theo tỷ lệ 12:8, kèm nhãn và họa tiết. Kết quả tính cho mười thư nằm bên phải. NT6. Dùng kích thước, màu và vị trí để tạo thứ bậc thị giác. NT13. Biểu diễn số liệu bằng biểu đồ hoặc đồ họa thông tin. NT17. Bảo đảm độ tương phản cao giữa chữ và nền. NT20. Mỗi màu có mục đích, kèm nhãn, hình hoặc họa tiết để người khó phân biệt màu vẫn đọc được.",
+    "header": "Giả định 10 thư/tuần",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Thử đổi giờ nhận hàng",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Mở thư mẫu",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Đối chiếu phụ lục",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Lưu nháp lịch",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "DEMO | Ba thao tác xếp dọc cạnh sơ đồ thu gọn của thư, phụ lục và lịch. Đích quan sát là bản nháp đã lưu. NT1. Mỗi slide truyền đạt một ý chính. NT12. Ưu tiên hình ảnh rõ, có liên quan khi chúng truyền đạt tốt hơn chữ. NT14. Giới hạn danh sách ở ba đến năm ý hoặc tối đa ba hình. NT23. Tránh quá ba dòng gạch đầu dòng liên tiếp.",
+    "header": "Thực hành",
+    "footer": null
+  },
+  {
+    "title": {
+      "name": "Một tuần thử tại kho",
+      "font": "Georgia",
+      "size": "48pt"
+    },
+    "content": [
+      {
+        "name": "Một người phụ trách",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Đo phút mỗi thư",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      },
+      {
+        "name": "Đếm lịch khớp thư",
+        "font": "Arial",
+        "size": "30pt",
+        "sub-content": []
+      }
+    ],
+    "layout": "END | Trang kết dùng nền mực, dấu kiểm lớn và một danh sách ba điều để khách quyết định thử. NT1. Mỗi slide truyền đạt một ý chính. NT11. Kể chuyện có mở đầu, diễn biến và kết thúc. NT17. Bảo đảm độ tương phản cao giữa chữ và nền. NT27. Giữ nhất quán phong cách hình ảnh xuyên suốt bài.",
+    "header": "Đề nghị dùng thử",
+    "footer": null
+  }
+]
